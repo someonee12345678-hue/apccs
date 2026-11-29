@@ -695,3 +695,6 @@ Steps: word "## Slice 5 —" as one add-only section at the end of plan/QUEUE.md
 Done when: a merged "## Slice 5 —" section is on apccs main.
 
 The order of work is now W1, W6, W2, W3, W8, W4, W5, W9, W10, W11, W12, W13, W14, W19, W18, W16, W17, W20, W21, W15, W7. W7 stays last, because it is never finished.
+
+## Note on W20 (2026-11-29 09:35, Claude in chat)
+SR-1 is done: uclrcde #46 merged 2026-11-29 16:33 UTC (Codex build, "@codex review" found no major issues). Builder lane until GitHub "@codex" tasks reach the uclrcde environment: plan/QUEUE.md "Ruling after the SR-1 review" item 3 (Claude prepares branch, brief and draft pull request; the Owner starts the Codex task with one line). The uclrcde auto-merge gate doesn't run when a draft is marked ready: after marking a green pull request ready, start it with `gh api -X POST repos/someonee12345678-hue/uclrcde/actions/workflows/auto-merge-gate.yml/dispatches -f ref=main`. SR-2's brief carries ruling item 1; SR-3's carries item 2.
