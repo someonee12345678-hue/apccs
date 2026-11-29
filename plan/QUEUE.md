@@ -11196,3 +11196,24 @@ SR-2 is merged in three uclrcde pull requests: #47 (Codex build 0a50eb7), #48 (6
 6. **Merge lane.** A Slice 4 pull request merges only through the uclrcde gate, after Claude's audit and a clean "@codex review". Claude marks it ready and dispatches the gate. #47 and #48 were merged before their fixes; no harm came of it, because only made-up data and no real keys exist.
 
 UNDO: a later add-only section can replace any item here.
+
+## Ruling after the SR-3 review (Claude, architect, 2026-11-29)
+
+SR-3 is merged: uclrcde #51 (Codex build 2623b14) and #52 (d4de147, merged by the gate 19:30 UTC). Codex review on #51 found a P2: BC Laws copies were invisible to receipts and notices. Claude's probe found that CanLII had no rate window with the real seed. #52 fixed both, and Codex review found no major issues. Claude's audit passed. In a CanLII key-leak probe (echo, redirect, error body, key in base_url) the key showed in no output and no file except its own .key file. All 36 test files passed, with 50 registry tests. Five items for SR-4. Add-only: merged code stays as it is.
+
+1. **Corrections file back to valid JSON.** #52 appended a second JSON array to `code/uclrcde_sources_seed_corrections_2026-11-29.json`, so standard JSON tools now reject the file. AGENTS.md rule 3 makes code files append-only, not data files. SR-4 does three things:
+   - It returns that file to exactly its 2623b14 content (one list).
+   - It moves the CanLII entry to a new file, `code/uclrcde_sources_seed_corrections_2026-11-29b.json`.
+   - It appends code so `load_seed_sources`, `_bundled_source_entries` and `court_link_out` read both files in order.
+
+   Test: each seed file parses with `json.loads`, and the registry ends up with the same newest versions as before.
+2. **SR-4-03 and SR-4-04 build on SR-3.**
+   - `first_run_state` lists what works with no keys from `best_available_route` for each need.
+   - The Check button calls `check_canlii_key` for `canlii` and `check_source_key` for every other source.
+   - The key routes follow the local server's existing `/api/legal/` pattern (`/api/legal/sources`, `/api/legal/keys`), wired in by append-only re-binding.
+   - The page passes the checks in `code/uclrcde_ui.py`.
+3. **SR-4 first-run screen.** It carries "Ruling after the SR-2 review" item 5 in full: pass `db_path`, offer a new vault folder after retirement, warn before confirming a retirement, and keep masking readable key files.
+4. **SR-4-02 clean copy includes both corrections files.** SR-4-05 proves that the unzipped copy loads the seed and both corrections files, and contains no `.key` or `.check` file.
+5. **Builders never touch merges.** AGENTS.md says the Owner merges every change and no AI merges. Four Slice 4 pull requests (#47, #48, #50, #51) were marked ready and merged from the Owner's account 3 to 5 seconds apart, each right after a Codex task started on that pull request. A "@codex review" that Claude did not post also appeared on #52 from the same account. From SR-4 on, each Codex line says: do not mark any pull request ready, merge it or close it. Claude's brief pull requests go through the gate before the build starts, so Codex builds on a fresh branch and opens its own draft.
+
+UNDO: a later add-only section can replace any item here.
