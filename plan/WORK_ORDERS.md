@@ -701,3 +701,6 @@ SR-1 is done: uclrcde #46 merged 2026-11-29 16:33 UTC (Codex build, "@codex revi
 
 ## Note on W20 (2026-11-29 11:25, Claude in chat)
 SR-2 is done: uclrcde #47, #48 and #49 are merged (#49 by the gate at 18:21 UTC, after Claude's audit and a clean "@codex review"). SR-3 is next. Claude prepares batch/sr-3, plan/BATCH_SR-3.md (with plan/QUEUE.md "Ruling after the SR-1 review" item 2 and "Ruling after the SR-2 review" items 1–4) and a draft pull request; the Owner starts the Codex task with one line. Merge lane: "Ruling after the SR-2 review" item 6.
+
+## Note on W20 (2026-11-29 12:40, Claude in chat)
+SR-3 is done: uclrcde #51 and #52 are merged (#52 by the gate at 19:30 UTC, after Claude's audit and a clean "@codex review"). SR-4 is next: Claude's brief plan/BATCH_SR-4.md (SR-4 wording, plus "Ruling after the SR-2 review" item 5 and "Ruling after the SR-3 review" items 1–4) goes to main through the gate first. Codex then builds on a fresh branch `batch/sr-4` and opens its own draft. Merge rule: "Ruling after the SR-3 review" item 5.
