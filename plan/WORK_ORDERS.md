@@ -698,3 +698,6 @@ The order of work is now W1, W6, W2, W3, W8, W4, W5, W9, W10, W11, W12, W13, W14
 
 ## Note on W20 (2026-11-29 09:35, Claude in chat)
 SR-1 is done: uclrcde #46 merged 2026-11-29 16:33 UTC (Codex build, "@codex review" found no major issues). Builder lane until GitHub "@codex" tasks reach the uclrcde environment: plan/QUEUE.md "Ruling after the SR-1 review" item 3 (Claude prepares branch, brief and draft pull request; the Owner starts the Codex task with one line). The uclrcde auto-merge gate doesn't run when a draft is marked ready: after marking a green pull request ready, start it with `gh api -X POST repos/someonee12345678-hue/uclrcde/actions/workflows/auto-merge-gate.yml/dispatches -f ref=main`. SR-2's brief carries ruling item 1; SR-3's carries item 2.
+
+## Note on W20 (2026-11-29 11:25, Claude in chat)
+SR-2 is done: uclrcde #47, #48 and #49 are merged (#49 by the gate at 18:21 UTC, after Claude's audit and a clean "@codex review"). SR-3 is next. Claude prepares batch/sr-3, plan/BATCH_SR-3.md (with plan/QUEUE.md "Ruling after the SR-1 review" item 2 and "Ruling after the SR-2 review" items 1–4) and a draft pull request; the Owner starts the Codex task with one line. Merge lane: "Ruling after the SR-2 review" item 6.
