@@ -11163,3 +11163,36 @@ SR-1 merged in uclrcde #46 on 2026-11-29 (Codex build 76bde18; Codex review: no 
 3. **Builder lane for the rest of Slice 4.** GitHub "@codex" task comments don't reach the uclrcde Codex environment yet: the bot answered "create an environment for this repo" even after the Owner created one (2026-11-29 08:52). Until that's fixed, Claude prepares the branch, the brief (plan/BATCH_SR-<k>.md) and a draft pull request, and the Owner starts the task in chatgpt.com/codex with one line. "@codex review" on GitHub works and stays the review before merge.
 
 UNDO: a later add-only section can replace any item here.
+
+## Ruling after the SR-2 review (Claude, architect, 2026-11-29)
+
+SR-2 is merged in three uclrcde pull requests: #47 (Codex build 0a50eb7), #48 (695ce6f) and #49 (3d4e8ec). Codex review found a P1 on #47: key masking was lost after a restart. On #48, Claude's probe found a first-run store that recorded no vault, and Codex review found a P2: a lost vault locked the registry. #49 closed all three; Codex review found no major issues. Claude's audit passed: three fresh-process probes, 35 registry tests, 36 of 36 test files. Six follow-ups are worded below for SR-3 and SR-4. Add-only: merged code stays as it is.
+
+1. **SR-3-01 BC Laws: endpoints and signature.** Endpoint constants come from the official CiviX Server API pages, read 2026-11-29: https://www.bclaws.gov.bc.ca/civix/template/complete/api/API_search.html and API_document.html.
+   - Search: `/civix/search/complete/fullsearch?q=<words>&s=0&e=<n>&nFrag=<k>&lFrag=<len>`, with e − s ≤ 100, nFrag < 10 and lFrag < 200.
+   - Document: `/civix/document/id/complete/<CIVIX_INDEX_ID>/<CIVIX_DOCUMENT_ID>/xml`.
+   - The signature becomes `bc_laws_lookup(db_path, library_case_id, query, approved_by_person, base_url, clock, sleep, document=None)`. Locked documents belong to a matter, as in `fetch_and_lock_federal_act`.
+   - Without `document`, the function makes one gated search request (at most 10 hits) and returns title, CIVIX_DOCUMENT_ID and CIVIX_INDEX_ID per hit.
+   - With `document=(index_id, document_id)` taken from a hit, it makes one gated fetch, locks the text with `core.ingest_and_lock_legal_source_document`, and attaches `BC_KPL_STATEMENT` (imported from `uclrcde_oracle.py`, not copied).
+   - It writes one row to a new `bc_laws_provenance` table: doc_id, CIVIX ids, title, source_url, licence, fetched_at.
+2. **SR-3-02 CanLII: how the key is sent.** CanLII's own API documentation (github.com/canlii/API_documentation, EN.md, read 2026-11-29) passes the key as the query parameter `api_key`. It names no header. Base `https://api.canlii.org/v1/`; case metadata `caseBrowse/<language>/<databaseId>/<caseId>/`; HTTPS only. `case_reference` is `(databaseId, caseId)`.
+   - The full URL containing the key exists only inside the call that sends it. It is never stored, logged, returned or put in an error. The request log keeps the path without the query.
+   - SR-2's `check_source_key` sends a Bearer header, which does not match CanLII. SR-3-02 also adds `check_canlii_key(db_path, vault_dir, base_url, clock, sleep)`: one gated database-list request (`caseBrowse/en/`) that reports the SR-2-03 statuses.
+   - Paths are now CHECKED against that documentation. Live behaviour stays NOT CHECKED until the Owner has his own key.
+3. **SR-3-03 court links, plus one more correction.**
+   - `bc-courts` links to https://www.bccourts.ca/search_judgments.aspx (Court of Appeal and Supreme Court).
+   - `bc-provincial-court` links to https://provincialcourt.bc.ca/judgments-decisions. That page says the court's judgments are on CanLII, so the result also gives https://www.canlii.org/en/bc/bcpc/ as the place they are kept. All three were read 2026-11-29.
+   - The case name comes back as text for the person to type. It is never put into a URL.
+   - The corrections file also registers a new version of `justice-laws-xml`: terms_url https://github.com/justicecanada/laws-lois-xml/blob/main/LICENSE.md (Open Government Licence – Canada; read firsthand 2026-11-29), verified true.
+4. **SR-3-05: where answers and dates come from.**
+   - Answers come from `label_answer` in `code/uclrcde_answer_gate.py`. Cited items are its `source_doc_ids` and `quotes[].doc_id`.
+   - Labels come from `source_provenance` (A2AJ), `official_law_provenance` (Justice Laws) and `bc_laws_provenance` (SR-3-01).
+   - If any cited doc_id has no label, the result is `REFUSED`, carries no answer text, and gives the reason.
+5. **SR-4 first-run screen.**
+   - The key screen always passes `db_path` (SR-2 now refuses a store without one).
+   - After `forget_source_vault`, it offers a new vault folder.
+   - Before the person confirms a retirement, it says plainly that the old key may still show in exports and must be replaced with the provider.
+   - Keys from any key file that can still be read, even one with the wrong mode, keep being masked after retirement.
+6. **Merge lane.** A Slice 4 pull request merges only through the uclrcde gate, after Claude's audit and a clean "@codex review". Claude marks it ready and dispatches the gate. #47 and #48 were merged before their fixes; no harm came of it, because only made-up data and no real keys exist.
+
+UNDO: a later add-only section can replace any item here.
