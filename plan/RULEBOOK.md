@@ -170,3 +170,17 @@ Added at the end of the file because this file only grows at the end. Owner, 202
 3. **When something is missing, the concept still counts.** If a tool, page or document can't be found, the bot says so and works out the general concept, which can still become a build idea.
 4. **Quality, not claims.** No feature goes in because it sounds good. Each one is tested against what plain chatbots can already do, with the same made-up tasks run with and without it, and it is kept only if it measurably helps and harms nothing else. Until then it is UNTESTED.
 5. **Audits look backward too.** Audits check past work against the rules that were in force at the time, and also list work that came before a newer rule and now needs bringing up to date. Other bots do the heavy reading; Claude audits their findings.
+
+## Rule 35 (added 2026-12-01, from the Owner's message of 13:22): one flow, fallbacks, and "what you need to do next"
+1. **One flow, both ways.**
+   - **Down:** the Owner decides. Claude words the rules and batches in the plan files (apccs plan/, uclrcde plan/). Builders and researchers read their instructions from those files, never from pasted handoffs where a file can do. Work comes back as pull requests and reports.
+   - **Up:** results flow back through test results, Codex review, the progress comments on apccs #71, the daily status email and the bots' reports. Claude audits them. The Owner gets only decisions, logins, money and passwords.
+2. **Fallback ladder** (when a bot hits a paywall, runs out of usage or is down; nothing is lost, and the work waits in the plan files):
+   - Building: Codex, then DeepSeek (phone bridge), then Jules (needs a working key), then hold.
+   - Research: ChatGPT, then DeepSeek, then Muse, then hold.
+   - Review: Codex review, then Muse, then Claude.
+   - Audit: Claude. If Claude is out of usage, green work keeps merging through tests, the guard and Codex review. Anything touching keys, legal content shown to users, or protected files waits for Claude or the Owner. Claude audits the backlog after the weekly reset (Tuesday 13:00 Vancouver).
+   - Owner away: anything needing his login, money or password waits; everything else continues.
+3. **Usage first.** Claude runs on a schedule only where it saves more than it costs. Claude never builds (rule 33). Any scheduled Claude task that builds stays off.
+4. **Every reply ends with "WHAT YOU NEED TO DO NEXT".** Every bot ends every reply to the Owner with plain numbered steps, or with "Nothing is needed from you."
+5. **Handoffs are addressed.** When a handoff can't be avoided, it starts with "FOR: <bot> · FROM: <bot> · ABOUT: <task>". A bot that gets a handoff meant for someone else doesn't act on it; it tells the Owner which bot it is for (as one bot correctly did when a handoff was pasted into the wrong chat).
