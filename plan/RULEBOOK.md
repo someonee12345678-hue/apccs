@@ -163,3 +163,10 @@ Added at the end of the file because this file only grows at the end. Owner, 202
 - **DeepSeek** takes building through [DeepSeek-Code] bridge issues once deepseek-phone-bridge #14 (target repository and files) is built.
 - **ChatGPT** builds the bridge itself and anything the Owner hands it. Codex reviews every pull request.
 - **Muse** audits after each merge.
+
+## Rule 34 (added 2026-12-01, from the Owner's messages of 13:00 and 13:09)
+1. **Research is done by other bots, and Claude audits it.** ChatGPT or DeepSeek does link research by following plan/handoffs/RESEARCH_HANDOFF.md. Muse acts as critic, and opens the pages they cannot. Claude spends no usage on direct research.
+2. **A licence never stops research.** A limited licence only means the idea is copied and our own code is written.
+3. **When something is missing, the concept still counts.** If a tool, page or document can't be found, the bot says so and works out the general concept, which can still become a build idea.
+4. **Quality, not claims.** No feature goes in because it sounds good. Each one is tested against what plain chatbots can already do, with the same made-up tasks run with and without it, and it is kept only if it measurably helps and harms nothing else. Until then it is UNTESTED.
+5. **Audits look backward too.** Audits check past work against the rules that were in force at the time, and also list work that came before a newer rule and now needs bringing up to date. Other bots do the heavy reading; Claude audits their findings.
