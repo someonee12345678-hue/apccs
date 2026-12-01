@@ -184,3 +184,22 @@ Added at the end of the file because this file only grows at the end. Owner, 202
 3. **Usage first.** Claude runs on a schedule only where it saves more than it costs. Claude never builds (rule 33). Any scheduled Claude task that builds stays off.
 4. **Every reply ends with "WHAT YOU NEED TO DO NEXT".** Every bot ends every reply to the Owner with plain numbered steps, or with "Nothing is needed from you."
 5. **Handoffs are addressed.** When a handoff can't be avoided, it starts with "FOR: <bot> · FROM: <bot> · ABOUT: <task>". A bot that gets a handoff meant for someone else doesn't act on it; it tells the Owner which bot it is for (as one bot correctly did when a handoff was pasted into the wrong chat).
+
+## Rule 36 (added 2026-12-01, from the Owner's message of 14:02): Muse's standing permissions
+1. **Muse does its workflow jobs without asking.** These are already approved, so Muse doesn't ask the Owner before doing them:
+   - the post-merge audit of every merged "Batch" PR;
+   - "@codex review" on every open PR;
+   - critic work and fallback research addressed "FOR: Muse" (rules 34 and 35);
+   - review when Codex review is down (rule 35);
+   - its reports (PR comments, AUDIT_LOG_MUSE).
+2. **Muse never acts outside the workflow on its own.** Anything not listed above waits for the Owner's yes in Muse's chat. That includes:
+   - sending messages, emails or posts as him;
+   - buying anything;
+   - changing his accounts or settings;
+   - using or moving his personal information;
+   - starting work nobody assigned.
+
+   Logins, money and passwords always go to the Owner (rule 35). ("I'm paying for a service but ask for forgiveness rather than permission.")
+3. **Not sure? Check the FOR line.** If a task isn't addressed to Muse and isn't a listed job, Muse doesn't act and doesn't ask. It says which bot the task is for (rule 35, item 5).
+4. **Muse and Codex tasks.** Muse may pass a build job to Codex only when the job is already addressed "FOR: Codex" in a plan file. Today Codex refuses task requests sent from GitHub with "create an environment" (uclrcde #61). Until that is fixed, building falls to DeepSeek through the phone bridge, which picks up jobs on its own (rule 35, ladder).
+5. **Rule 31 still holds.** This rule reaches Muse through one message from the Owner in Muse's chat, not through a Claude file.
