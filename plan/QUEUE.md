@@ -11456,3 +11456,72 @@ The builder (ChatGPT lane) asked on 28 Nov for a review of `plan/architect/PHONE
 **Not checked:** the bridge's code and tests (PR #31); the live phone, including whether `pip install tzdata` fixes it; the right `beat_every_seconds` for the worker; the state of the DeepSeek lane since 29 Nov.
 
 UNDO: a later add-only section can replace any item here.
+
+## Auditor's fixes to Slice 5 (Claude, independent wording audit, 2026-12-01)
+
+This section adds to the "Slice 5" section above and wins where they differ. It changes no earlier text. A builder of Batch LC-1 reads the "Batch LC-1" part of the Slice 5 section and then this section.
+
+### Batch OP-1: already built, so it is not sent to a builder again
+
+OP-1 was built and merged in uclrcde pull request #57 (2026-11-30, `code/uclrcde_packet.py`, test class `UclrcdeBatchOP1Tests`). No builder builds OP-1 again. Muse's post-merge audit and Codex review cover it.
+
+### Batch LC-1: fixes (target `someonee12345678-hue/uclrcde`; canary `Canary check: M = T -> abacus`)
+
+Rules a builder of LC-1 must follow. They are quoted here because a builder working in uclrcde may not be able to open the apccs plan:
+- Target files: all LC-1 code goes in the new file `code/uclrcde_law_math.py`. All LC-1 tests go in one test class named `UclrcdeBatchLC1Tests` in the new file `code/test_uclrcde_law_math.py`, which ends with an `if __name__ == "__main__":` block that runs the tests and exits non-zero on failure. Each test prints `Canary check: M = T -> abacus`. The only other new file is the seed corrections file in LC-1-02. No existing byte under `code/` changes.
+- Readability rules: no function name starts with `export`, `write_`, `save`, `persist`, `serialize` or `to_`, and none contains `dump`. No file is written to a path chosen while the program runs. Results are stored in the SQLite database at `db_path` or returned. Every public function has a docstring with the three lines `Inputs:`, `Outputs:` and `Errors:`.
+- Standard library only. No network except `127.0.0.1` inside tests. Made-up data only (for example `Jane Roe`, `MATTER-SYNTH-0001`). No real case data, no AI model, no paid key.
+- Every result a person sees carries `uclrcde_core.LEGAL_INFORMATION_NOTICE`. Results give legal information, never advice and never a prediction of what a court will do.
+- Builders never mark a pull request ready, merge it or close one. The Owner merges after Claude says "ready to merge".
+
+#### LC-1-01 fix
+- Scope: `federal_version_on` reads only what `uclrcde_sources.fetch_and_lock_federal_act` stores: the `official_law_provenance` rows (doc_id, chapter, section_label, consolidated_to, source_url, licence) and the `law_section_dates` rows (in_force_from, in_force_to). It does not read LC-1-02's tables.
+- The version in force on `on_date` is the locked copy of that chapter and section with the latest `in_force_from` on or before `on_date`, provided `on_date` is on or before that copy's `consolidated_to` date, or before the next copy's `in_force_from`. A date before the earliest `in_force_from`, or after the newest `consolidated_to`, gives status `NOT CHECKED`, the reason, and the link `https://laws-lois.justice.gc.ca/eng/acts/<chapter>/`.
+- A found version returns status `FOUND`, the locked text, doc_id, in-force dates, consolidated_to, source_url and `uclrcde_sources.OPEN_GOVERNMENT_LICENCE_CANADA`.
+- "Unknown chapter" means no `official_law_provenance` row has that chapter. "Not locked" means the chapter is known but has no row for that section_label.
+- The normal-use test serves two made-up consolidations of one made-up Act from a `127.0.0.1` server, locks both with `fetch_and_lock_federal_act` (settings `{"justice_laws_enabled": True}`, `approved_by_person=True`), and checks a date inside each version and a date outside both.
+
+#### LC-1-02 fix
+- The request: check `base_url` with the same rule as `fetch_and_lock_federal_act` (`uclrcde_sources._allowed_base_url`); the default is `uclrcde_sources.JUSTICE_LAWS_XML_BASE`. Call `uclrcde_source_registry.gate_source_request(db_path, "justice-laws", "store_copy", approved_by_person, today, clock, sleep)`, where `today` is `datetime.fromtimestamp(clock(), timezone.utc).date().isoformat()`. Only if the gate allows it, GET `<base_url>/eng/regulations/SOR-97-175.xml` once, reading at most 20,000,000 bytes.
+- Safety: refuse any reply containing `<!ENTITY`, or a `<!DOCTYPE` with an internal subset (a `[`). A plain `<!DOCTYPE … SYSTEM "…">` line is allowed; the standard library parser never fetches it.
+- Lock: lock the whole reply with `uclrcde_core.ingest_and_lock_legal_source_document(db_path, library_case_id, doc_id, "SOR-97-175 Federal Child Support Guidelines", text, "CONSOLIDATED_FEDERAL_REGULATION")`, with doc_id `FED-SOR-97-175-<lims:current-date>`.
+- The shape the parser reads (made-up test XML uses exactly this shape):
+  - a table group is an element named `TableGroup`;
+  - its heading is the text of everything in it before its `tbody`, with whitespace collapsed;
+  - it is British Columbia's when the heading contains `Province : British Columbia`;
+  - its number of children comes from the heading (lower case): `one child` → 1, `two children` → 2, `three children` → 3, `four children` → 4, `five children` → 5, `six or more children` → 6;
+  - each `row` in `tbody` has five `entry` cells: income from, income to, basic amount, percent, income over. Read each cell as a `decimal.Decimal` after removing `$`, `,`, `%` and spaces. An empty income-to cell in the last band means no upper limit.
+- Store the rows in the new table `child_support_table_rows`, with the columns named in LC-1-02. The schedule's in-force date is the root `lims:pit-date`, and current-to is `lims:current-date`.
+- `FORMAT_ERROR` rules: income bands are checked within each table group after sorting by income_from. A gap or overlap means a band's income_from is not exactly the previous band's income_to plus 1. "Amounts go down" means a band's basic_amount is lower than the previous band's. If any rule fails, store nothing: no lock and no rows.
+- The seed corrections file `code/uclrcde_sources_seed_corrections_2026-11-29c.json` is a JSON list with one entry. It copies every field of the `justice-laws` entry in `code/uclrcde_sources_seed_corrections_2026-11-29.json` unchanged, except: `allowed_uses` `["look_up", "store_copy"]`; `terms_url`, `verified` and `required_notice` as LC-1-02 says; `terms_read_on` `"2026-11-29"`; and `checked_by` `"Claude"`. Tests load it with `uclrcde_source_registry.load_seed_sources` before calling the gate.
+
+#### LC-1-03 fix
+- `request` has exactly these keys: `on_date` (ISO date), `pattern`, `incomes` (`{"parent_a": number, "parent_b": number}`, yearly), `children` (`{"parent_a": whole number, "parent_b": whole number}`, the children living mostly with each parent), and optional `special_expenses` (a list of `{"label": text, "annual_amount": number}`). Any other key, including any key naming spousal support, is refused. The refusal gives the link `https://www.justice.gc.ca/eng/fl-df/spousal-epoux/ug_a1-gu_a1/index.html` and says it is NOT CHECKED.
+- Table amount for one income and a number of children (6 or more uses the 6 table): find the band with income_from ≤ income ≤ income_to (or no upper limit). The monthly amount is basic_amount + percent ÷ 100 × (income − over_income), rounded to cents with `ROUND_HALF_UP`. An income below the lowest band gives `NOT CHECKED` and names the lowest band.
+- `one_home`: every child lives with one parent; the other parent pays the table amount for their own income and all the children.
+- `split`: each parent has at least one child. Each owes the table amount for the children living with the other parent. The result shows both amounts, the difference and who pays it.
+- `shared`: each parent's table amount for all the children, the set-off difference and who pays it, labelled `STARTING POINT ONLY`.
+- `special_expenses`: each parent's share is annual_amount × their income ÷ both incomes, rounded to cents.
+- Result status is `INFORMATION ONLY`, never "owed" or "the answer".
+
+#### LC-1-04 fix
+- `entry` has exactly: `deadline_id`, `kind`, `forum`, `rule_citation`, `doc_id`, `quote`, `trigger`, `period_value` (a whole number 1–365), `period_unit` and `counting_method` (`calendar`, `holidays_left_out` or `clear_days`). `written_by` is text. A new version of a deadline_id gets the next version number; old versions stay.
+- `signed_by` is a dict with exactly `role` and `name`, and only `role == "lawyer"` may sign (the same check as `uclrcde_procedure`). `signed_on` is an ISO date. Signing changes the status to `SIGNED` for that version only.
+- `deadline_for` counts with `uclrcde_court_days.count_calendar_deadline(db_path, jurisdiction, request)`, with request `{"from_date": trigger_date, "days": period_value, "direction": "AFTER", "clear_days": counting_method == "clear_days", "skip_holidays": counting_method == "holidays_left_out", "office_act": True, "rule_ref": rule_citation}`. Unit `days` must use `calendar` or `clear_days`, and unit `court_days` must use `holidays_left_out`. Units `months` and `years` are recorded but never counted: `deadline_for` returns status `NOT COUNTED`, no date, and the quote. A `NOT_CHECKED` reply from `count_calendar_deadline` (the trigger date is outside the court-day table) is returned as a refusal with its reason and no date.
+- Tests record court days first with `uclrcde_court_days.record_court_days` using made-up rows, the same way the existing court-day tests do.
+
+#### LC-1-05 fix
+- The content step (copying the real guides and evals from github.com) is HELD and not part of this build. It needs the network and brings in real third-party text. A later add-only section will say when and how. The tests use made-up guides and made-up evals only.
+- `guide` has exactly: `title`, `topic`, `body`, `source_repo`, `commit`, `path`, `licence`, `credit`. Allowed paths are `skills/bc-family-law/references/<name>.md` (no further `/` in `<name>`) and `evals/evals.json`. The guide_id is the sha256 of the body.
+- `import_skill_evals(db_path, evals_json, source)` reads JSON shaped `{"evals": [{"id": …, "prompt": text, "expected_output": text}, …]}` and stores each item in the new table `gold_set_candidates` with status `CANDIDATE`. `uclrcde_gold_set` is not changed, and its `load_gold_set` and `run_gold_set` never read this table. `source` has the same keys as a guide except `title`, `topic` and `body`, and must pass the same licence and path checks.
+- Signing works as in LC-1-04: a dict with exactly `role` and `name`, and only `role == "lawyer"`.
+
+#### Gap notes (NOT CHECKED)
+- The real SOR-97-175.xml: its size, whether it has a DOCTYPE line, and the exact heading words of the British Columbia table groups. If the words differ, LC-1-02 returns `FORMAT_ERROR` and stores nothing. The Owner's first real fetch is the check.
+- The Spousal Support Advisory Guidelines User's Guide link above was not opened during this audit.
+- Treating `holidays_left_out` as the count for court days is a legal reading. It stays NOT CHECKED until a lawyer signs each deadline entry.
+
+## Held by the auditor
+
+- OP-1: already built and merged (uclrcde #57). Builders skip it.
+- LC-1-05's content step only (see above). The rest of LC-1 is ready to build.
