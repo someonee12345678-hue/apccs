@@ -11392,3 +11392,67 @@ Not checked (owners):
 - the encryption decision for case memory at rest (still open; no real case files go in until it is made).
 
 UNDO: before merge, drop this section's commit. After merge, a later add-only section can withdraw, reorder or hold any batch here.
+
+## Ruling on the phone bridge recovery handoff (Claude, architect, 2026-12-01; apccs issue #280, PR #279)
+
+The builder (ChatGPT lane) asked on 28 Nov for a review of `plan/architect/PHONE_BRIDGE_RECOVERY_PANEL_2026-11-28.md` against PB-1 to PB-3 before the next PB batch is worded. Add-only: PB-1 to PB-3 and the proposal stay as they are.
+
+**What was checked (apccs main 257e976, 1 Dec).** The PB-1 to PB-3 wording in this file; `code/` (it holds no `apccs2_bridge_route.py`, `apccs2_review_router.py` or `apccs2_bridge_panel.py` yet); the pull requests (none open, none for a PB batch since #275 and #279); the directed issues (#276 and #277 were sent to the bridge queue on 28 Nov 02:59 as deepseek-phone-bridge #25 and #26; #278 waits for them). **Not checked:** deepseek-phone-bridge PR #31 and its code. This scheduled run was not given that repository, so the builder's report (18 of 18 local tests, a `UNIVERSAL-BUILDER-JOB/1` envelope) is taken as reported, not verified.
+
+**Verdict: accepted, with the corrections in item 4.** The check the proposal asks for ("the merged PB-1 to PB-3 module APIs") can't be done yet, because PB-1 to PB-3 are worded and not built. So this ruling fixes what doesn't depend on their code (who does what, the receipt format, the display rules, the time-zone handling), and the final PB-4 wording waits for PB-3 to merge (work order W22). Nothing here needs the Owner to decide.
+
+1. **Two repositories, two jobs.**
+   - **Bridge repository (ChatGPT's lane, PR #31 and after):** proposal instructions 1 to 4. It classifies failures, resumes safely with its proof rule, bounds retries and duplicate workers, and writes the receipt of item 2. APCCS never classifies raw error text, and never starts, restarts or talks to the worker.
+   - **APCCS (batch PB-4, new files only):** proposal instruction 5. It reads the receipt, decides what the page may say, and shows it. No network, no model, no key.
+   - The bridge writes the receipt file at the path that PB-3-01 reads as `bridge_status_file`, by writing a temporary file and renaming it, so a half-written file is never read. If `check_copy_path` only allows paths inside the APCCS checkout, the setup names an untracked folder there and the bridge only writes the file; neither repository imports the other. The PB-4 wording settles this from the merged PB-3 code.
+
+2. **Recovery receipt, format 1 (the contract between the repositories).** One JSON object. Every field is required and no other field is allowed:
+   - `version`: the whole number 1.
+   - `worker_id`: 1 to 32 letters, digits or hyphens (a label, not a host name or an account).
+   - `beat_time`: UTC `YYYY-MM-DDTHH:MM:SSZ`, the end of the worker's last completed poll.
+   - `beat_every_seconds`: whole number, 10 to 3600, how often the worker polls.
+   - `job`: the queue issue number of the last job (whole number, 1 or more), or null.
+   - `status`: one of `RUNNING`, `RECOVERED`, `HELD`, `FAILED`, `IDLE`.
+   - `category`: null, or one of `transient-network`, `missing-prerequisite`, `bad-patch`, `permission`, `test-failure`, `other`.
+   - `attempt` and `retry_cap`: whole numbers, 0 to 20, with `attempt` not above `retry_cap`.
+   - `next_retry_time`: UTC as above, or null.
+   - `prerequisite`: null, or 1 to 32 letters, digits or hyphens (for example `tzdata`).
+   - `next_action`: one of `wait`, `install-prerequisite`, `review-held-job`, `fix-permission`, `fix-code`, `none`.
+
+   Rules the reader enforces; a receipt that breaks one is refused and the page says NOT CHECKED:
+   - Only `transient-network` may have `attempt` above 1 or a `next_retry_time`. Every other category has `attempt` 1 or less and `next_retry_time` null, so a missing prerequisite can never look like a retry loop.
+   - `prerequisite` is set only with `missing-prerequisite`, and then `next_action` is `install-prerequisite`.
+   - No string longer than 32 characters, no other characters than those listed, no extra keys. There is no free-text field, so a prompt, a patch, a path on the phone, a token, an error message or a traceback has nowhere to go.
+
+   The sentences the page shows come from APCCS code, keyed by `next_action` (and `prerequisite`); the receipt never supplies text.
+
+3. **What the page may say.** The states are `RUNNING`, `RECOVERED`, `HELD`, `FAILED`, `IDLE`, `OFFLINE` and `NOT CHECKED`. There is no "Ready" state. A worker that is alive and has no job is `IDLE`.
+   - **NOT CHECKED:** no status file, a file that isn't valid JSON, an unknown version, any rule of item 2 broken, or a `beat_time` more than 300 seconds ahead of the time given to the page (a clock error). The reason line says which, in a fixed sentence.
+   - **OFFLINE:** a valid receipt whose `beat_time` is older than three times `beat_every_seconds` (three missed beats). The page still shows the last job and category, labelled "as of <beat_time> UTC".
+   - Otherwise the receipt's own `status` is shown, with the beat's age and the fixed next-action sentence.
+   - The page code never reads the clock: the time is passed in, so tests use made-up times. It shows UTC and ages and converts nothing to Vancouver time, so the page itself needs no time-zone data.
+
+4. **Corrections to the proposal.**
+   1. **"GitHub Actions as the default worker for build jobs" is not accepted.** Actions can check (tests, the merge gate) but nothing on the free lanes can write code there: a model needs a key (RULEBOOK 11) and the Light-task model is too small to build (plan/WORKERS.md). Builders stay as RULEBOOK 33 says. The page may name Actions only as the checker. When the phone worker is OFFLINE, a code job waits or moves to the next lane in plan/WORKERS.md; the page never offers a "cloud route" for a build job.
+   2. **No universal job format in APCCS yet.** PB-1-05 stays as worded: it words the `DEEPSEEK-PHONE-BRIDGE/1` that Folder Agent 0.4.10 is verified to read. `UNIVERSAL-BUILDER-JOB/1` is in a draft pull request with no checks and no live phone job; a request in a format nothing reads would simply be ignored. After PR #31 is merged, its checks pass and one real phone job has gone through it, a later add-only batch (PB-5) adds a new function beside `request_text` for it. Nothing in PB-1 is edited.
+   3. **Duplicate-job and one-worker-per-queue rules stay in the bridge.** They need the lease and the pull-request check that only the bridge can make. APCCS shows the attempt count and nothing more.
+   4. **Worker design choices** (Android WorkManager or a foreground service, Termux:Boot, polling interval) are the bridge repository's decision. APCCS only shows the heartbeat. Agreed with the proposal: no remote shell channel and no new server.
+
+5. **The Vancouver time-zone failure (Owner's Termux screenshot).** `code/apccs_events.py` and `code/apccs_mcp.py` build `ZoneInfo("America/Vancouver")` when they are imported, and `code/apccs_core.py` does it when it runs. A phone Python without time-zone data fails at import with `ZoneInfoNotFoundError`. Ruling: it is an **environment prerequisite failure**, not a code failure and not something to retry.
+   - **APCCS code is not changed to hide it.** A fallback to UTC would put wrong times in the logs and checkpoints that RULEBOOK 7 requires in Vancouver time.
+   - **Bridge start-up check (ChatGPT's lane), once per start:** run `zoneinfo.ZoneInfo("America/Vancouver")`. On failure the receipt says `status` `HELD`, `category` `missing-prerequisite`, `prerequisite` `tzdata`, `attempt` 1, `next_action` `install-prerequisite`. Nothing is retried and the worker installs nothing by itself.
+   - **The one-time fix** is one command in Termux on the phone: `pip install tzdata`. Python's documented fallback source of zone data for `zoneinfo` is the PyPI package `tzdata` (https://tzdata.python.org/). Termux's own `pkg install tzdata` is NOT CHECKED. It is fixed when the same APCCS test that failed on the phone passes. No agent has a shell on the phone and none will be built, so only the Owner's hands can run the line; it is the only Owner action in this ruling. Nobody emails him for it: the page's next-action line for `tzdata` is "Install the time-zone data on the phone, once, in Termux: pip install tzdata. Then run the same test again." It is NOT CHECKED whether he has already done it.
+
+6. **PB-4, outline.** One batch of five instructions, new files `code/apccs2_bridge_recovery.py` and `code/test_apccs2_bridge_recovery.py`, error prefix `BV_`. Its final wording comes from work order W22, after PB-3 is merged and its code is read.
+   - PB-4-01 `read_recovery_receipt(raw)`: the strict parser of item 2.
+   - PB-4-02 `receipt_state(receipt, now)`: the states of item 3.
+   - PB-4-03 `next_action_text(receipt)`: the fixed sentences, including the `tzdata` line.
+   - PB-4-04 `recovery_section_html(state)`: escaped HTML, no script, shown beside the PB-3 page (a route wrapped the way PB-3 wraps the offline page, or an append to the PB-3 module, chosen from the merged code).
+   - PB-4-05 `recovery_secret_check(texts)`: the PB-3-05 scan, plus tests that a receipt carrying a prompt, a token-like string, a path or a traceback is refused and shown as NOT CHECKED.
+   - **Test split.** The proposal's acceptance list is divided by repository. The bridge's tests (PR #31 or a follow-up): a transient poll failure retries within the cap and later succeeds without duplicate work; missing time-zone data is classified once as `missing-prerequisite`, with no retry; a patch with a changed base, an extra path, a dirty tree or a conflicting remote branch is held without publishing; a repeated recovery after a successful pull request returns the same pull request; two worker starts give one active poller per queue. APCCS tests: stale, absent, malformed and sensitive receipts never give a state that looks healthy and never leak their content.
+
+7. **Order of work.** PB-1 and PB-2 (#276, #277) have had no pull request for three days. Under the builders row of plan/FAILSAFE.md ("a directed batch with no pull request after 12 h"), the next lane in plan/WORKERS.md takes them; the lane rule is the one in the W20 note, and DeepSeek only while its folder watch runs. PB-3 (#278) waits for both. PB-4 is worded by W22. The bridge repository keeps PR #31 in draft until its checks and an independent review finish; this ruling does not approve it.
+
+**Not checked:** the bridge's code and tests (PR #31); the live phone, including whether `pip install tzdata` fixes it; the right `beat_every_seconds` for the worker; the state of the DeepSeek lane since 29 Nov.
+
+UNDO: a later add-only section can replace any item here.

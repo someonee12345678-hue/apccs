@@ -704,3 +704,14 @@ SR-2 is done: uclrcde #47, #48 and #49 are merged (#49 by the gate at 18:21 UTC,
 
 ## Note on W20 (2026-11-29 12:40, Claude in chat)
 SR-3 is done: uclrcde #51 and #52 are merged (#52 by the gate at 19:30 UTC, after Claude's audit and a clean "@codex review"). SR-4 is next: Claude's brief plan/BATCH_SR-4.md (SR-4 wording, plus "Ruling after the SR-2 review" item 5 and "Ruling after the SR-3 review" items 1–4) goes to main through the gate first. Codex then builds on a fresh branch `batch/sr-4` and opens its own draft. Merge rule: "Ruling after the SR-3 review" item 5.
+
+## W22 — Word Batch PB-4: recovery receipt and the OFFLINE display (added 2026-12-01 by Claude, from apccs issue #280)
+After: `ApccsBridgePanelTests` is in apccs main code/test_apccs2_bridge_panel.py (PB-3 is merged).
+Steps:
+1. Read plan/QUEUE.md "## Ruling on the phone bridge recovery handoff" in full: items 2, 3 and 5 and the PB-4 outline in item 6 are the contract. The receipt format there is fixed. If the bridge's merged code writes a different one, record the difference in an add-only note and let the bridge side adapt, unless the difference is better; then a later add-only ruling changes the contract.
+2. Read the merged PB-1, PB-2 and PB-3 code and tests (code/apccs2_bridge_route.py, apccs2_review_router.py, apccs2_bridge_panel.py and their test files). Note every real signature, error prefix and the path rule that `check_copy_path` applies to `bridge_status_file`. Where merged code differs from the PB-1 to PB-3 wording, the merged code wins and the batch says so.
+3. Word "### Batch PB-4 — ..." as one add-only section at the end of plan/QUEUE.md, in the shape of "Rules for every order" (exactly 5 instructions, each with Function, Does, Refuses, Tests, Done means, Not checked), following the outline in item 6 and "Rules for all three batches" of the "## Phone chat bridge route" section.
+4. Open a draft plan pull request. Then open an apccs issue titled "Audit wording: PR #<n>" listing PB-4, and a directed issue "Directed: PB-4 to <lane>" for the lane that takes it (WORKERS.md; never a Claude builder, RULEBOOK 33).
+Done when: a merged "### Batch PB-4" section is on apccs main.
+
+The order of work is now W1, W6, W2, W3, W8, W4, W5, W9, W10, W11, W12, W13, W14, W19, W18, W16, W17, W20, W21, W22, W15, W7. W7 stays last, because it is never finished.
