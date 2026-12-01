@@ -233,3 +233,7 @@ This replaces item 4 of rule 36 and sharpens item 1. Claude had wrongly assumed 
    - the bridge marks a job "limit" when DeepSeek answers with a busy or limit message (an addition to PB-1's job status);
    - a workflow watches PR comments from the Codex connector for limit replies and marks Codex OUT with the reset time the reply states;
    - the daily status email shows the ledger.
+
+## Rule 35, addition (added 2026-12-01, from the Owner's message of 15:51): steps come with direct links
+- **Every step the Owner does in a browser gives the exact web address to tap:** the settings page, the pull request, the workflow, the secrets page. Don't give only a menu path to find it. ("The next time you have the steps I would appreciate it if you had the links directly to the web browser.")
+- **A menu path appears only where no direct address exists,** and then after the closest link.

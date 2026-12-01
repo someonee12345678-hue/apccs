@@ -20,3 +20,13 @@ Times are Vancouver time.
 | Jules | Google AI Ultra | daily task count | daily | OUT: key refused (apccs #261) | 2026-12-01 | key check |
 | Gemini | Google AI Ultra | not published | unknown | UNKNOWN. Help step for Muse only (rule 29) | none yet | none yet |
 | GitHub Actions minutes | GitHub free plan | monthly minutes. Public repositories (apccs, uclrcde) don't use them; private ones (deepseek-phone-bridge and others) do | monthly | OUT on 2026-11-27 (GitHub's email); a new month has begun since, not yet checked | 2026-11-27 | GitHub's email |
+
+## Keys that expire
+
+Claude warns the Owner 14 days before each date, with the direct renewal link (rule 35, addition).
+
+| Key | Saved as | Made | Expires | Renew at |
+|---|---|---|---|---|
+| Tailscale auth key (reusable, ephemeral) | Workflows secret TS_AUTHKEY | 2026-12-01 | about 2027-03-01 | https://console.tailscale.com/admin/settings/keys |
+| Fine-grained GitHub token (Workflows, apccs, uclrcde) | Workflows secret BUILDER_TOKEN | 2026-12-01 | about 2027-03-01 | https://github.com/settings/personal-access-tokens |
+| Codex sign-in (auth.json) | Workflows secret CODEX_AUTH_JSON | not yet made | goes stale after about 8 days unused; the runner refreshes it weekly | https://github.com/someonee12345678-hue/Workflows/actions/workflows/codex-sign-in.yml |
