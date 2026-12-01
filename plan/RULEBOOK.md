@@ -203,3 +203,33 @@ Added at the end of the file because this file only grows at the end. Owner, 202
 3. **Not sure? Check the FOR line.** If a task isn't addressed to Muse and isn't a listed job, Muse doesn't act and doesn't ask. It says which bot the task is for (rule 35, item 5).
 4. **Muse and Codex tasks.** Muse may pass a build job to Codex only when the job is already addressed "FOR: Codex" in a plan file. Today Codex refuses task requests sent from GitHub with "create an environment" (uclrcde #61). Until that is fixed, building falls to DeepSeek through the phone bridge, which picks up jobs on its own (rule 35, ladder).
 5. **Rule 31 still holds.** This rule reaches Muse through one message from the Owner in Muse's chat, not through a Claude file.
+
+## Rule 36, correction (added 2026-12-01, from the Owner's message of 14:14)
+This replaces item 4 of rule 36 and sharpens item 1. Claude had wrongly assumed Muse reached Codex only through GitHub comments.
+1. **Being tasked is the permission.** Once Muse has been told to do a job, it does it and doesn't ask again. ("it's a given it has permission it's being told to do it")
+2. **Muse passes Codex jobs through its own browser.** When an apccs issue has the label `for-codex`, Muse:
+   - signs in to ChatGPT as the Owner and opens Codex;
+   - picks the repository the issue names;
+   - pastes the part of the issue above the line;
+   - comments the Codex task link on the issue, plus Codex's usage reading if Codex shows one (rule 37).
+
+   This is approved for now. The Owner is watching Muse's usage and will decide later.
+3. **If Muse can't sign in,** the fallback is the W19 fetcher (Camoufox) on a GitHub runner, built by DeepSeek or Codex.
+   - It runs only from a private repository, because apccs and uclrcde are public.
+   - The Owner saves his ChatGPT session there himself; it never passes through a bot.
+   - Known limits: ChatGPT may challenge GitHub's well-known runner addresses, and OpenAI may lock an account it sees being driven automatically.
+4. **Long term, coding first.** Driving bots through a browser is a stopgap because it is slow and costly. The end design talks to tools directly.
+
+## Rule 37 (added 2026-12-01, from the Owner's message of 14:14): know each bot's usage before routing
+("you do not know the usage of each bot so you do not know how to make your decisions until it breaks.")
+1. **plan/USAGE.md is the usage ledger.** It has one row per bot: its limit shape, its reset time, the last known state (OK, LOW, OUT or UNKNOWN), and when and by whom that was recorded.
+2. **Routing reads the ledger first.**
+   - OUT: the job skips that bot until its reset and goes to the next rung of the ladder (rule 35).
+   - LOW: the bot keeps only work that can't wait.
+   - UNKNOWN: the job is sent, and the first limit message marks the bot OUT.
+3. **Bots report what they can see.** Every bot that can see its own meter adds one line to its report: "USAGE: <bot> <state or %> · resets <when>". When the Owner mentions a bot's usage in passing, it goes in the ledger; nobody asks him for it.
+4. **Claude plans its own work around its weekly reset** (Tuesday 13:00 Vancouver) and records its state whenever the Owner mentions it, because Claude can't read its own meter.
+5. **Automatic readings** come from batch UL-1, built by DeepSeek or Codex (Claude never builds):
+   - the bridge marks a job "limit" when DeepSeek answers with a busy or limit message (an addition to PB-1's job status);
+   - a workflow watches PR comments from the Codex connector for limit replies and marks Codex OUT with the reset time the reply states;
+   - the daily status email shows the ledger.
