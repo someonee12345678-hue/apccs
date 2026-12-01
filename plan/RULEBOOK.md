@@ -237,3 +237,8 @@ This replaces item 4 of rule 36 and sharpens item 1. Claude had wrongly assumed 
 ## Rule 35, addition (added 2026-12-01, from the Owner's message of 15:51): steps come with direct links
 - **Every step the Owner does in a browser gives the exact web address to tap:** the settings page, the pull request, the workflow, the secrets page. Don't give only a menu path to find it. ("The next time you have the steps I would appreciate it if you had the links directly to the web browser.")
 - **A menu path appears only where no direct address exists,** and then after the closest link.
+
+## Rule 36, second correction (added 2026-12-01, from Muse's reply relayed by the Owner at 15:53)
+- **Muse can't pass on jobs that Claude wrote.** Meta's safety check refused Muse's read of the three for-codex issues (#296, #297, #298), so Muse would not act on them. Rule 31 holds: nobody rewords a job to get past that check.
+- **The for-codex label is retired.** Until the Codex CI runner (#298) works, a Codex job starts with one short line from the Owner in Codex, naming a plan file that is already in the repository. After that, Codex jobs carry the label codex-ci and run from GitHub with no bot in between.
+- **Muse's other standing jobs are unchanged** (rule 36, items 1–3, and the first correction, item 1).
