@@ -19,6 +19,9 @@ Times are Vancouver time.
 | Muse | Meta | not published | unknown | UNKNOWN. The Owner is watching it | 2026-12-01 14:14 | the Owner |
 | Jules | Google AI Ultra | daily task count | daily | OUT: key refused (apccs #261) | 2026-12-01 | key check |
 | Gemini | Google AI Ultra | not published | unknown | UNKNOWN. Help step for Muse only (rule 29) | none yet | none yet |
+| NVIDIA NIM (build.nvidia.com) | free NVIDIA Developer Program | per-model rate limits, about 40 requests a minute; NVIDIA doesn't publish one quota; for prototyping and development, not production | none (rate window) | OK, key made 2026-12-01; saved as workflows secret NVIDIA_API_KEY once the Owner adds it | 2026-12-01 20:08 | the OpenCode runner's USAGE comments |
+| SambaNova Cloud | free tier (no payment method linked) | per-model rate limits | per window | OK, key made 2026-12-01; secret SAMBANOVA_API_KEY | 2026-12-01 20:08 | the OpenCode runner's USAGE comments |
+| Groq | free tier | per-model requests and tokens a minute and a day; small tokens-per-minute on big models, so only for small jobs | per minute and per day | OK, key made 2026-12-01; secret GROQ_API_KEY | 2026-12-01 20:08 | the OpenCode runner's USAGE comments |
 | GitHub Actions minutes | GitHub free plan | monthly minutes. Public repositories (apccs, uclrcde) don't use them; private ones (deepseek-phone-bridge and others) do | monthly | OUT on 2026-11-27 (GitHub's email); a new month has begun since, not yet checked | 2026-11-27 | GitHub's email |
 
 ## Keys that expire
