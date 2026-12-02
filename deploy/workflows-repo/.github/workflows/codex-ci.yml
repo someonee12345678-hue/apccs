@@ -33,9 +33,10 @@ jobs:
           if not os.environ.get('GH_TOKEN'):
               raise SystemExit('BUILDER_TOKEN is not set; fork PRs do not receive secrets')
           # REST pagination avoids the search API's result cap and search ordering.
-          pages = json.loads(gh('api', '--paginate', '--slurp',
-              'repos/someonee12345678-hue/apccs/issues?state=open&labels=codex-ci&sort=created&direction=asc&per_page=100'))
-          issues = [i for page in pages for i in page if 'pull_request' not in i
+          rows = gh('api', '--paginate', '--jq', '.[] | @json',
+              'repos/someonee12345678-hue/apccs/issues?state=open&labels=codex-ci&sort=created&direction=asc&per_page=100')
+          issues = [json.loads(line) for line in rows.splitlines() if line.strip()]
+          issues = [i for i in issues if 'pull_request' not in i
                     and 'codex-taken' not in {label['name'] for label in i['labels']}]
           issue = min(issues, key=lambda i: (i['created_at'], i['number'])) if issues else None
           now = datetime.datetime.now(datetime.timezone.utc)
@@ -71,6 +72,15 @@ jobs:
           number = str(state['issue']['number'])
           def issue(*args):
               subprocess.run(['gh', 'issue', *args, number, '--repo', 'someonee12345678-hue/apccs'], check=True)
+          label = subprocess.run(['gh', 'api',
+              'repos/someonee12345678-hue/apccs/labels/codex-taken'],
+              capture_output=True, text=True)
+          if label.returncode:
+              if 'HTTP 404' not in label.stderr:
+                  raise SystemExit('Could not check codex-taken label')
+              subprocess.run(['gh', 'label', 'create', 'codex-taken', '--repo',
+                  'someonee12345678-hue/apccs', '--color', 'E4E669',
+                  '--description', 'Claimed by Codex CI'], check=True)
           issue('edit', '--add-label', 'codex-taken')
           link = os.environ['GITHUB_SERVER_URL'] + '/' + os.environ['GITHUB_REPOSITORY'] + '/actions/runs/' + os.environ['GITHUB_RUN_ID']
           issue('comment', '--body', 'Taken by Codex CI: ' + link)
