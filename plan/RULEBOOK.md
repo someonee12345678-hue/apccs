@@ -242,3 +242,8 @@ This replaces item 4 of rule 36 and sharpens item 1. Claude had wrongly assumed 
 - **Muse can't pass on jobs that Claude wrote.** Meta's safety check refused Muse's read of the three for-codex issues (#296, #297, #298), so Muse would not act on them. Rule 31 holds: nobody rewords a job to get past that check.
 - **The for-codex label is retired.** Until the Codex CI runner (#298) works, a Codex job starts with one short line from the Owner in Codex, naming a plan file that is already in the repository. After that, Codex jobs carry the label codex-ci and run from GitHub with no bot in between.
 - **Muse's other standing jobs are unchanged** (rule 36, items 1–3, and the first correction, item 1).
+
+## Rule 35, ladder update (added 2026-12-01, from the Owner's message of 18:16)
+- **Building:** Codex, then DeepSeek (phone bridge), then **Muse**, then Jules (needs a working key), then hold. ("You have muse to build if ChatGPT is used up and deepseek is offline.")
+- **How Muse gets a build job:** Meta's safety check refuses jobs that Claude writes (rule 36, second correction). So the Owner sends Muse a short, self-contained message in Muse's chat. Claude words it as one short script, and it names the repository, the branch, the files and the exact change. Muse makes the change through its browser on that branch, never on `main`.
+- **Muse's changes get the same checks** as every other builder's: tests, Codex review when Codex has usage, and Claude's audit.
