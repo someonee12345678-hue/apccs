@@ -14,7 +14,7 @@ Times are Vancouver time.
 |---|---|---|---|---|---|---|
 | Claude | Claude subscription | 5-hour sessions plus a weekly cap | weekly, Tuesday 13:00 | OK: weekly reset 2026-12-01 13:00 (was "3 weekly usage left" on 30 Nov) | 2026-12-01 | the Owner's words; Claude can't read its own meter |
 | ChatGPT (chat) | Plus | rolling caps per model; no meter shown | rolling | OK ("plenty of usage left") | 2026-11-30 11:11 | the Owner |
-| Codex | Plus (same ChatGPT login) | 5-hour and weekly windows, shown on Codex's usage page | per window | UNKNOWN. Reviews work; task requests sent from GitHub fail ("create an environment") | 2026-12-01 | Muse, when it passes a job (rule 36 correction); Codex connector limit replies |
+| Codex | Plus (same ChatGPT login) | 5-hour and weekly windows, shown on Codex's usage page | per window | OUT until 2026-12-02 16:36 (the Owner). Reviews may be out too. GitHub task requests fail ("create an environment"), and the new workflows repo isn't offered in Codex's picker | 2026-12-01 17:36 | the Owner |
 | DeepSeek (phone bridge) | free web chat | no published cap; "server busy" at peak times | none | OK (folder watch stable for days) | 2026-12-01 13:00 | the Owner; bridge job state (UL-1) |
 | Muse | Meta | not published | unknown | UNKNOWN. The Owner is watching it | 2026-12-01 14:14 | the Owner |
 | Jules | Google AI Ultra | daily task count | daily | OUT: key refused (apccs #261) | 2026-12-01 | key check |
