@@ -186,3 +186,19 @@ Changes to this map: none yet. W6 fills each branch with the specific abilities 
 - 2026-11-21 07:20 UTC (W7, Claude work-order runner): no research-ledger rows are newer than R225. Muse checked the D1 re-issue (Drive › Claude 2 › Builder Reports › MUSE_CHECK_D1_2026-11-20, 05:02 UTC): GREEN, D1 applied, no correction returned. No feature, branch or decision of this map changes.
   - PRODUCT_COMPILATION_2026-11-20_CORRECTED_2 (Drive › FULL_LOG_AUDIT_2026-11-19) is the current compilation. Its top section lists every change from the first 20 Nov issue, and below that it is word for word the corrected issue, except the Muse job it names.
   - Muse's check chain for the 20 Nov compilation (W7B, W7C, W7D, W7E) is closed. No new Muse job is issued.
+
+### 2026-12-10 · Control panel batches 1–3 status for features 1–7
+
+The following 🛠 entries mean **built as code, waiting for merge** for the control-panel changes listed here. The older entries above record their original status. The first Mission Control v2 pull request is already on main. The pending status for Mission Control v2 below covers the follow-up control-panel stack.
+
+| Feature | Control-panel change | Status | Review |
+| --- | --- | --- | --- |
+| 1 Main brain | Bots and route ladder, capacity router | 🛠 Built as code, waiting for merge | [Batch 2 PR #326](https://github.com/someonee12345678-hue/apccs/pull/326) |
+| 2 Helpers | Bots worker view | 🛠 Built as code, waiting for merge | [Batch 2 PR #326](https://github.com/someonee12345678-hue/apccs/pull/326) |
+| 3 Memory and rules | Log viewer | 🛠 Built as code, waiting for merge | [Batch 1 PR #325](https://github.com/someonee12345678-hue/apccs/pull/325), [batch 2 stack PR #326](https://github.com/someonee12345678-hue/apccs/pull/326) |
+| 4 Checks and safety | Failure loop in Bots | 🛠 Built as code, waiting for merge | [Batch 2 PR #326](https://github.com/someonee12345678-hue/apccs/pull/326) |
+| 5 Research | “Has this been made before?” prior-art screen | 🛠 Built as code, waiting for merge | [Batch 3 issue #322](https://github.com/someonee12345678-hue/apccs/issues/322), [planned PR comparison](https://github.com/someonee12345678-hue/apccs/compare/codex-ci%2F321...codex-ci%2F322) |
+| 6 Screens and install | Mission Control v2 follow-up, Approvals, Project switcher | 🛠 Built as code, waiting for merge | [v2 PR #319](https://github.com/someonee12345678-hue/apccs/pull/319), [batch 1 PR #325](https://github.com/someonee12345678-hue/apccs/pull/325), [batch 2 stack PR #326](https://github.com/someonee12345678-hue/apccs/pull/326) |
+| 6 Screens and install / 7 Storage and recovery | Phone setup and fresh-phone check (CP-1) | 🛠 Built as code, waiting for merge | [Batch 3 issue #322](https://github.com/someonee12345678-hue/apccs/issues/322), [planned PR comparison](https://github.com/someonee12345678-hue/apccs/compare/codex-ci%2F321...codex-ci%2F322) |
+
+The merged CP-1 and CP-2 panel work remains recorded in [PR #197](https://github.com/someonee12345678-hue/apccs/pull/197) and [PR #198](https://github.com/someonee12345678-hue/apccs/pull/198). No new ✅ statuses are assigned. The current APCCS main ref contains 56 standalone test files under `code/`. The research ledger still contains 225 entries through R225, so its historical total needs no correction. This refresh records nine distinct control-panel changes awaiting merge, counting Bots and its route ladder together and counting the fresh-phone check with phone setup.

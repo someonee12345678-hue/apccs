@@ -271,3 +271,665 @@ if (demo) {
   refresh();
   setInterval(refresh, REFRESH_MS);
 }
+
+// The screens API keeps session credentials separate from dashboard data.
+const screenProjects = ["apccs", "uclrcde", "Opencode-", "deepseek-phone-bridge", "workflows",
+  "omniguide", "corolla-obd"];
+const screenSnapshots = new Map();
+const screenStatus = document.createElement("p");
+screenStatus.setAttribute("role", "status");
+const projectLabel = element(nav, "label", "Project", "screen-field");
+const projectSelect = element(projectLabel, "select");
+for (const repo of ["", ...screenProjects]) {
+  element(projectSelect, "option", repo || "All projects").value = repo;
+}
+for (const [id, title] of [["approvals", "Approvals"], ["logs", "Log viewer"], ["projects", "Projects"]]) {
+  element(nav, "a", title).href = "#" + id;
+}
+let screenRequest = 0;
+let sessionToken;
+let logMode = "Summary";
+let logSearch = "";
+let activeScreenData;
+const confirmation = element(document.body, "dialog", "", "approval-sheet");
+confirmation.setAttribute("aria-labelledby", "confirmation-title");
+projectSelect.addEventListener("change", () => refresh());
+if (demo) refresh();
+
+async function refresh(force = false) {
+  // The existing dashboard bootstrap runs before the screen controls are initialized.
+  await Promise.resolve();
+  const serial = ++screenRequest;
+  const project = projectSelect.value;
+  if (demo) {
+    renderScreens(demoScreens(project));
+    return;
+  }
+  const key = "mission-screens:" + project;
+  if (activeScreenData?.project !== project) {
+    main.replaceChildren();
+    statusLine.textContent = "Loading " + (project || "all projects") + "…";
+  }
+  try {
+    const query = new URLSearchParams({ project });
+    if (force) query.set("refresh", "1");
+    const response = await fetch("/api/mission/screens?" + query, { cache: "no-store" });
+    if (!response.ok) throw new Error("Screens unavailable");
+    const data = await response.json();
+    screenSnapshots.set(project, data);
+    try {
+      localStorage.setItem(key, JSON.stringify(data));
+    } catch {
+      // Screen data is still available in memory.
+    }
+    if (serial === screenRequest) renderScreens(data);
+  } catch {
+    if (serial !== screenRequest) return;
+    let data = screenSnapshots.get(project);
+    try {
+      data ||= JSON.parse(localStorage.getItem(key));
+    } catch {
+      // The browser can disable local storage.
+    }
+    if (data?.lanes) renderScreens(data, true);
+    else statusLine.textContent = "Offline · no saved project data";
+  }
+}
+
+function render(data) {
+  // Old cached snapshots are handled by the screens bootstrap.
+  if (data.projects) renderScreens(data);
+}
+
+function cardButton(parent, label, callback) {
+  const button = element(parent, "button", label);
+  button.type = "button";
+  button.addEventListener("click", callback);
+  return button;
+}
+
+function drawApprovals(data, now, offline) {
+  const block = section(main, "approvals", "Approvals");
+  block.id = "approvals";
+  const waiting = element(block, "h3", "Waiting for you");
+  waiting.id = "waiting";
+  const list = element(block, "ul", "", "items");
+  if (!data.lanes.waiting.length) element(block, "p", "No items in the available data.", "muted");
+  for (const entry of data.lanes.waiting) {
+    if (!entry.builder) {
+      showRow(list, entry, now);
+      continue;
+    }
+    const item = element(element(list, "li"), "article", "", "item");
+    element(item, "span", entry.repo + " · #" + entry.number, "item-meta");
+    element(item, "strong", entry.title);
+    const changed = Number.isInteger(entry.changed_files) ? entry.changed_files + " files changed" : "File count unavailable";
+    element(item, "span", [entry.builder, changed, entry.state, entry.held ? "Held" : ""].filter(Boolean).join(" · "), "item-meta");
+    if (entry.review) element(item, "span", "you review this one", "review-badge");
+    const actions = element(item, "div", "", "screen-actions");
+    if (demo) {
+      cardButton(actions, "Open", () => { screenStatus.textContent = "Demo pull request #" + entry.number; });
+    } else if (allowedPath(entry.path)) {
+      element(actions, "a", "Open").href = "https://github.com" + entry.path;
+    }
+    for (const [label, action] of [["Merge", "merge"], ["Hold", "hold"]]) {
+      const button = cardButton(actions, label, () => confirmApproval(entry, action, label));
+      button.disabled = offline || !entry.head || (action === "hold" && entry.held) ||
+        (action === "merge" && ["Checks failed", "Checks unavailable"].includes(entry.state));
+    }
+  }
+}
+
+function confirmApproval(entry, action, label) {
+  confirmation.replaceChildren();
+  const heading = element(confirmation, "h2", label + " pull request?");
+  heading.id = "confirmation-title";
+  element(confirmation, "p", entry.repo + " · #" + entry.number);
+  element(confirmation, "p", entry.title);
+  element(confirmation, "p", entry.state);
+  if (entry.review) element(confirmation, "p", "you review this one", "review-badge");
+  const feedback = element(confirmation, "p");
+  feedback.setAttribute("role", "status");
+  const actions = element(confirmation, "div", "", "screen-actions");
+  const cancel = cardButton(actions, "Cancel", () => confirmation.close());
+  const submit = cardButton(actions, label, async () => {
+    submit.disabled = true;
+    cancel.disabled = true;
+    feedback.textContent = demo ? "Simulating…" : "Sending to GitHub…";
+    let outcome = action === "merge" ? "Merged" : "Held";
+    try {
+      if (demo) {
+        actInDemo(entry, action);
+      } else {
+        if (!sessionToken) {
+          const session = await fetch("/api/mission/session", { cache: "no-store" });
+          if (!session.ok) throw new Error("Open Mission Control on the phone to continue.");
+          sessionToken = (await session.json()).token;
+        }
+        const response = await fetch("/api/mission/approval", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-Mission-Session": sessionToken },
+          body: JSON.stringify({ action, repo: entry.repo, pr: entry.number, head: entry.head })
+        });
+        const result = await response.json();
+        if (response.status === 403) sessionToken = undefined;
+        if (!response.ok) throw new Error(result.result || result.reason || "GitHub action failed");
+        outcome = result.result;
+      }
+      confirmation.close();
+      screenStatus.textContent = (demo ? "Demo · " : "") + outcome +
+        " " + entry.repo + " #" + entry.number;
+      refresh(!demo);
+    } catch (error) {
+      feedback.textContent = error.message;
+      cancel.disabled = false;
+      submit.disabled = false;
+    }
+  });
+  confirmation.showModal();
+  cancel.focus();
+}
+
+confirmation.addEventListener("cancel", event => {
+  if (confirmation.querySelector("button:disabled")) event.preventDefault();
+});
+
+function drawProjects(data, now) {
+  const block = section(main, "projects", "Projects");
+  for (const repo of data.project ? [data.project] : screenProjects) {
+    const project = data.projects[repo] || {};
+    const group = element(block, "details", "", "project-detail");
+    group.open = repo === data.project;
+    element(group, "summary", repo + " · " + (project.open_count == null ? "PR count unavailable" : project.open_count + " open PRs"));
+    const merged = project.merged || [];
+    if (!merged.length) element(group, "p", project.merged ? "No merged PRs" : "Merge history unavailable", "muted");
+    const list = element(group, "ul", "", "items");
+    for (const entry of merged) showRow(list, entry, now);
+  }
+}
+
+function drawLogs(data) {
+  const block = section(main, "logs", "Log viewer");
+  const controls = element(block, "div", "", "log-controls");
+  const view = element(element(controls, "label", "View", "screen-field"), "select");
+  for (const mode of ["Summary", "Full", "Milestones", "Chronological"]) element(view, "option", mode);
+  view.value = logMode;
+  const search = element(element(controls, "label", "Search logs", "screen-field"), "input");
+  search.type = "search";
+  search.value = logSearch;
+  for (const [source, available] of Object.entries(data.log_sources || {})) {
+    if (!available) element(block, "p", source + " log unavailable", "notice");
+  }
+  const results = element(block, "ul", "", "items");
+  function update() {
+    logMode = view.value;
+    logSearch = search.value;
+    const needle = logSearch.trim().toLowerCase();
+    let rows = data.logs.filter(entry => (logMode !== "Milestones" || entry.milestone) &&
+      [entry.repo, entry.title, entry.source, entry.state, time(entry.at), ...(entry.details || [])]
+        .join(" ").toLowerCase().includes(needle));
+    if (logMode === "Summary") rows = rows.slice(0, 20);
+    if (logMode === "Chronological") rows.reverse();
+    results.replaceChildren();
+    if (!rows.length) element(results, "li", "No matching entries.", "muted");
+    for (const entry of rows) {
+      const item = element(element(results, "li"), "article", "", "item");
+      element(item, "span", [time(entry.at), entry.repo, entry.source].join(" · "), "item-meta");
+      const title = element(item, !demo && allowedPath(entry.path) ? "a" : "strong", entry.title);
+      if (title.tagName === "A") title.href = "https://github.com" + entry.path;
+      element(item, "span", entry.state, "item-meta");
+      if (logMode !== "Summary") {
+        for (const detail of entry.details || []) element(item, "span", detail, "item-detail log-detail");
+      }
+    }
+  }
+  view.addEventListener("change", update);
+  search.addEventListener("input", update);
+  update();
+}
+
+function allowedPath(path) {
+  return /^\/[a-z0-9-]+\/(?:apccs|uclrcde|Opencode-|deepseek-phone-bridge|workflows|omniguide|corolla-obd)\/(?:pull|issues|actions\/runs)\/[1-9]\d*$/i.test(path);
+}
+
+function renderScreens(data, offline = false) {
+  activeScreenData = data;
+  main.replaceChildren(screenStatus);
+  const now = demo ? Date.parse(data.as_of) : Date.now();
+  const notices = Object.entries(data.sources).filter(([, source]) => source.status !== "live");
+  statusLine.textContent = [demo ? "DEMO DATA" : offline ? "Offline · saved data" : "GitHub activity",
+    data.project || "All projects", data.as_of ? "As of " + time(data.as_of) : "No saved data"].join(" · ");
+  if (notices.length) {
+    element(main, "p", notices.map(([repo, source]) => repo + " · " + source.status).join(" | "), "notice");
+  }
+  drawApprovals(data, now, offline);
+  drawLogs(data);
+  drawProjects(data, now);
+  const grid = element(main, "div", "", "lane-grid");
+  for (const id of ["builder", "research", "phone", "folder", "models"]) drawLane(grid, data, id, now);
+  drawFlow(data, now);
+  const flowLanes = element(main, "div", "", "lane-grid");
+  for (const id of ["owner", "architect", "pulls"]) drawLane(flowLanes, data, id, now);
+}
+
+let demoData;
+
+function demoScreens(project) {
+  if (!demoData) {
+    const data = fixture();
+    const [review] = data.lanes.waiting;
+    Object.assign(review, { number: 42, builder: "ChatGPT", changed_files: 3, review: true, head: "a".repeat(40) });
+    const failed = { ...review, repo: "Opencode-", number: 17, builder: "OpenCode",
+      title: "Update the benchmark runner", state: "Checks failed", review: false };
+    data.lanes.waiting.push(failed);
+    const merge = data.lanes.owner[0];
+    data.projects = Object.fromEntries(screenProjects.map(repo => [repo, {
+      open_count: data.lanes.waiting.filter(entry => entry.repo === repo && entry.builder).length,
+      merged: repo === merge.repo ? [merge] : []
+    }]));
+    data.logs = [
+      { ...review, title: "Hold #41", source: "Action", state: "Held" },
+      { ...review, repo: "Opencode-", title: "Termux access #24", source: "Termux", state: "finished",
+        details: ["exit_code · 0"] },
+      { ...data.lanes.phone[1], source: "Phone job" },
+      { ...merge, source: "Merge", milestone: true },
+      { ...review, repo: "deepseek-phone-bridge", title: "Build Android APK", source: "Workflow run",
+        state: "success", milestone: true },
+      { ...merge, repo: "omniguide", title: "Demo release", source: "Release", state: "Published", milestone: true }
+    ];
+    demoData = data;
+  }
+  const matches = entry => !project || entry.repo === project;
+  const lanes = Object.fromEntries(Object.entries(demoData.lanes).map(([key, rows]) => [key, rows.filter(matches)]));
+  return { ...demoData, project, lanes, logs: demoData.logs.filter(matches).sort((a, b) => Date.parse(b.at) - Date.parse(a.at)),
+    activity: Object.fromEntries(Object.entries(lanes).map(([key, rows]) => [key, rows[0]])) };
+}
+
+function actInDemo(entry, action) {
+  const at = demoData.as_of;
+  demoData.logs.unshift({ ...entry, at, title: (action === "merge" ? "Merge" : "Hold") + " #" + entry.number,
+    state: action === "merge" ? "Merged" : "Held", source: "Action", milestone: action === "merge" });
+  if (action === "hold") {
+    entry.held = true;
+    return;
+  }
+  demoData.lanes.waiting = demoData.lanes.waiting.filter(item => item !== entry);
+  const project = demoData.projects[entry.repo];
+  project.open_count -= 1;
+  project.merged.unshift({ ...entry, at, state: "Merged" });
+}
+
+const botsTab = element(nav, "a", "Bots");
+botsTab.href = "#bots";
+const botsEndpoint = "/api/mission/bots";
+const laneTitles = { codex: "Codex CI", opencode: "OpenCode", muse: "Muse" };
+let botsSnapshot;
+let botsOffline = false;
+let botsMessage = "";
+let botsInFlight = false;
+let selectedKind = "code";
+let routeReason = "";
+let museDraft = "";
+let museTaskKind = "research";
+
+function demoBots() {
+  const workers = [
+    ["codex", "ChatGPT via Codex CI", "plan", "ready", "codex"],
+    ["opencode", "OpenCode", "free", "ready", "opencode"],
+    ["nvidia", "NVIDIA", "free", "ready"], ["groq", "Groq", "free", "busy"],
+    ["qwen-phone", "Local Qwen4 on the phone", "free", "ready"],
+    ["qwen-laptop", "Local Qwen4 on the laptop", "free", "ready"],
+    ["muse", "Muse", "plan", "ready", "muse"],
+    ["qwen-web", "Qwen web through Folder Agent", "free", "ready"],
+    ["deepseek", "DeepSeek web", "free", "blocked"],
+    ["claude", "Claude", "plan", "ready"]
+  ].map(([id, name, cost, status, lane]) => ({
+    id, name, cost, status, lane, kinds: ["research", "chat"],
+    last_used: id === "codex" ? "2026-12-10T18:00:00Z" : null,
+    blocked_until: id === "deepseek" ? "2026-12-16T21:13:00-08:00" : null
+  }));
+  return {
+    workers, depths: { codex: 2, opencode: 1, muse: 1 }, problems: {},
+    code_decisions: 9, decisions: 10,
+    suggestions: [
+      { worker: "codex", lane: "codex", task: { number: 42, title: "Check the panel layout" } },
+      { worker: "opencode", lane: "opencode", task: { number: 17, title: "Group sample research notes" } },
+      { worker: "muse", lane: "muse", task: { number: 1, title: "Review the example report" } }
+    ],
+    failures: [
+      { title: "Sample workflow", repo: "workflows", cause: "tests",
+        fix: "Open the failing test output, fix the first failure, and rerun the tests." },
+      { title: "Sample phone job", repo: "Opencode-", cause: "termux_off",
+        fix: "Turn on Bots can use Termux, then retry the phone job." }
+    ]
+  };
+}
+
+const failureNames = {
+  usage: "Usage limit", sign_in: "Sign-in expired", tests: "Tests failed", timeout: "Timeout",
+  termux_off: "Termux access is off", network: "Network", unknown: "Needs diagnosis"
+};
+
+function drawBotFailures(parent, data) {
+  for (const failure of data.failures) {
+    const card = element(parent, "article", "", "item");
+    element(card, "strong", failure.title + " · " + failureNames[failure.cause]);
+    element(card, "span", [failure.repo, failure.at && time(failure.at)].filter(Boolean).join(" · "), "item-meta");
+    element(card, "p", failure.fix, "item-detail");
+  }
+}
+
+async function postBotAction(path, body) {
+  if (!sessionToken) {
+    const session = await fetch("/api/mission/session", { cache: "no-store" });
+    if (!session.ok) throw new Error("Open Mission Control on the phone to continue.");
+    sessionToken = (await session.json()).token;
+  }
+  const response = await fetch(botsEndpoint + path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Mission-Session": sessionToken },
+    body: JSON.stringify(body)
+  });
+  const data = await response.json();
+  if (response.status === 403) sessionToken = undefined;
+  if (!response.ok) throw new Error(data.result || data.reason || "Bots action failed");
+  return data;
+}
+
+function drawBots(data) {
+  main.replaceChildren();
+  statusLine.textContent = demo ? "DEMO DATA" : botsOffline ? "Offline · saved Bots data" : "Bots";
+  const page = section(main, "bots", "Bots");
+  botsTab.setAttribute("aria-current", "page");
+  const message = element(page, "p", botsMessage);
+  message.setAttribute("role", "status");
+  if (!data) {
+    element(page, "p", botsOffline ? "Bots data unavailable." : "Loading Bots…");
+    return;
+  }
+
+  element(page, "h3", "Route ladder");
+  element(page, "p", "Local → Free cloud → Plan");
+  const percent = data.decisions ? Math.round(100 * data.code_decisions / data.decisions) + "%" : "—";
+  element(page, "p", percent + " routed by code (" + data.code_decisions + " of " + data.decisions + ") · 90% target");
+  const routeLabel = element(page, "label", "Task kind ", "screen-field");
+  const kind = element(routeLabel, "select");
+  for (const option of ["code", "research", "test", "chat"]) {
+    element(kind, "option", option).value = option;
+  }
+  kind.value = selectedKind;
+  kind.addEventListener("change", () => { selectedKind = kind.value; });
+  const choose = cardButton(page, "Choose route", async () => {
+    choose.disabled = true;
+    try {
+      const result = demo ? { reason: "Local Qwen4 on the laptop is ready for " + selectedKind + " on the local route.",
+        code_decisions: data.code_decisions + 1, decisions: data.decisions + 1 }
+        : await postBotAction("/route", { kind: selectedKind });
+      Object.assign(botsSnapshot, { code_decisions: result.code_decisions, decisions: result.decisions });
+      routeReason = result.reason;
+    } catch (error) {
+      routeReason = error.message;
+    }
+    if (location.hash === "#bots") drawBots(botsSnapshot);
+  });
+  choose.disabled = botsOffline;
+  const reason = element(page, "p", routeReason);
+  reason.setAttribute("role", "status");
+
+  element(page, "h3", "Queue capacity");
+  for (const [lane, title] of Object.entries(laneTitles)) {
+    const depth = data.depths[lane];
+    element(page, "p", title + " · " + (depth == null ? "Unavailable" : depth + " queued"));
+  }
+  for (const problem of Object.values(data.problems)) element(page, "p", problem, "notice");
+  for (const suggestion of data.suggestions) {
+    const worker = data.workers.find(worker => worker.id === suggestion.worker);
+    const task = suggestion.task;
+    const card = element(page, "article", "", "item");
+    element(card, "strong", worker.name);
+    element(card, "p", task ? "#" + task.number + " · " + task.title : "No available task");
+    if (task && suggestion.lane === "codex") {
+      const start = cardButton(card, "Start", async () => {
+        if (botsInFlight) return;
+        botsInFlight = true;
+        start.disabled = true;
+        try {
+          if (demo) {
+            suggestion.task = null;
+            data.depths.codex--;
+            botsMessage = "Demo · Codex workflow dispatch simulated";
+          } else {
+            const result = await postBotAction("/start", { worker: "codex", number: task.number });
+            suggestion.task = null;
+            botsMessage = result.result;
+          }
+        } catch (error) {
+          botsMessage = error.message;
+        } finally {
+          botsInFlight = false;
+          if (location.hash === "#bots") drawBots(botsSnapshot);
+        }
+      });
+      start.disabled = botsOffline || botsInFlight || Boolean(data.problems.runs);
+    }
+  }
+
+  const museLabel = element(page, "label", "Paste a Muse card", "screen-field");
+  const museCard = element(museLabel, "textarea");
+  museCard.maxLength = 500;
+  museCard.value = museDraft;
+  museCard.addEventListener("input", () => { museDraft = museCard.value; });
+  const museKind = element(element(page, "label", "Muse task kind ", "screen-field"), "select");
+  for (const option of ["research", "test", "code", "chat"]) {
+    element(museKind, "option", option).value = option;
+  }
+  museKind.value = museTaskKind;
+  museKind.addEventListener("change", () => { museTaskKind = museKind.value; });
+  const saveCard = cardButton(page, "Queue Muse card", async () => {
+    const title = museCard.value.trim();
+    if (!title) {
+      message.textContent = "Enter a Muse card.";
+      museCard.focus();
+      return;
+    }
+    saveCard.disabled = true;
+    try {
+      if (demo) {
+        const suggestion = data.suggestions.find(item => item.lane === "muse");
+        suggestion.task ||= { number: data.depths.muse + 1, title };
+        data.depths.muse++;
+        botsMessage = "Demo · Muse card queued";
+      } else {
+        botsMessage = (await postBotAction("/muse", { title, kind: museKind.value })).result;
+      }
+      museDraft = "";
+      refreshBots();
+    } catch (error) {
+      message.textContent = error.message;
+      saveCard.disabled = false;
+    }
+  });
+  saveCard.disabled = botsOffline;
+
+  element(page, "h3", "Workers");
+  const grid = element(page, "div", "", "lane-grid");
+  for (const worker of data.workers) {
+    const card = element(grid, "article", "", "item");
+    element(card, "strong", worker.name);
+    let availability = worker.status;
+    if (worker.status === "out") {
+      availability += worker.out_until ? " until " + time(worker.out_until)
+        : worker.reset_hint ? " · resets " + worker.reset_hint : " · reset unknown";
+    }
+    if (worker.status === "blocked" && worker.blocked_until) availability += " until " + time(worker.blocked_until);
+    element(card, "p", [worker.cost, availability, worker.kinds.join(", ")].join(" · "));
+    element(card, "span", "Last used · " + (worker.last_used ? time(worker.last_used) : "Unknown"), "item-meta");
+    const role = { deepseek: "Manual only", claude: "Architecture only", muse: "Manual cards",
+      "qwen-web": "Real jobs only" }[worker.id];
+    if (role) element(card, "span", role, "item-meta");
+  }
+  element(page, "h3", "Waiting for you");
+  if (data.failures.length) drawBotFailures(page, data);
+  else element(page, "p", "No recent failures to review.");
+}
+
+async function refreshBots(force = false) {
+  if (demo) {
+    botsSnapshot ||= demoBots();
+  } else {
+    try {
+      const response = await fetch(botsEndpoint + (force ? "?refresh=1" : ""), { cache: "no-store" });
+      if (!response.ok) throw new Error("Bots unavailable");
+      botsSnapshot = await response.json();
+      botsOffline = false;
+    } catch {
+      botsOffline = true;
+    }
+  }
+  if (location.hash === "#bots") drawBots(botsSnapshot);
+  else if (botsSnapshot?.failures.length) {
+    const waiting = document.querySelector("#waiting")?.parentElement;
+    if (waiting) {
+      waiting.querySelector(".bot-failures")?.remove();
+      const cards = element(waiting, "div", "", "bot-failures");
+      drawBotFailures(cards, { failures: botsSnapshot.failures.filter(
+        failure => !projectSelect.value || failure.repo === projectSelect.value) });
+    }
+  }
+}
+
+const renderBatchOneScreens = renderScreens;
+renderScreens = function (data, offline = false) {
+  if (location.hash === "#bots") {
+    activeScreenData = data;
+    drawBots(botsSnapshot);
+  } else {
+    botsTab.removeAttribute("aria-current");
+    renderBatchOneScreens(data, offline);
+  }
+  refreshBots();
+};
+
+window.addEventListener("hashchange", () => {
+  if (location.hash === "#bots") {
+    drawBots(botsSnapshot);
+    refreshBots();
+  } else if (activeScreenData) {
+    renderScreens(activeScreenData, browserOffline);
+    document.getElementById(location.hash.slice(1))?.scrollIntoView();
+  }
+});
+refreshButton?.addEventListener("click", () => {
+  if (location.hash === "#bots") refreshBots(true);
+});
+
+if (location.hash === "#bots") {
+  drawBots(botsSnapshot);
+  refreshBots();
+}
+
+const fixitTab = element(nav, "a", "Fix-it");
+fixitTab.href = "#fix-it";
+let fixitData;
+let fixitLoading;
+
+function fixitDemo() {
+  const at = new Date().toISOString();
+  return {
+    day: at.slice(0, 10),
+    as_of: at,
+    totals: { codex: { used: 5300, cap: 100000, unit: "tokens" },
+      opencode: { used: 7, cap: 60, unit: "minutes" } },
+    sources: { "deepseek-phone-bridge": "not checked" },
+    failures: [
+      { repo: "apccs", workflow: "Tests", job: "Python", class: "test-failure",
+        action: "fix task", result: "Queued fix for test_example", next: "Review the queued fix",
+        at, cost: null, lane: "codex", count: 1 },
+      { repo: "Opencode-", workflow: "OpenCode", job: "Build", class: "transient",
+        action: "rerun", result: "Failed-jobs rerun requested", next: "Check the rerun",
+        at, cost: 7, lane: "opencode", count: 2 }
+    ]
+  };
+}
+
+function drawFixit() {
+  main.replaceChildren();
+  botsTab.removeAttribute("aria-current");
+  fixitTab.setAttribute("aria-current", "page");
+  statusLine.textContent = demo ? "DEMO DATA" : "Fix-it";
+  const page = section(main, "fix-it", "Fix-it");
+  if (!fixitData) {
+    element(page, "p", "Loading Fix-it…");
+    return;
+  }
+  if (fixitData.problem) element(page, "p", fixitData.problem, "notice");
+  if (!fixitData.totals) return;
+  element(page, "h3", "Lane totals · " + fixitData.day + " UTC");
+  const totals = element(page, "ul");
+  for (const [lane, amount] of Object.entries(fixitData.totals)) {
+    const cap = amount.cap == null ? "" : " / " + amount.cap;
+    element(totals, "li", lane + " · " + amount.used + cap + " " + amount.unit);
+  }
+  for (const [repo, state] of Object.entries(fixitData.sources)) {
+    if (state !== "checked") element(page, "p", repo + " · " + state, "notice");
+  }
+  element(page, "h3", "Recent failures");
+  if (!fixitData.failures.length) element(page, "p", "No recent failures.");
+  for (const failure of fixitData.failures) {
+    const card = element(page, "article", "", "item");
+    element(card, "h4", [failure.repo, failure.workflow, failure.job].filter(Boolean).join(" · "));
+    element(card, "p", [failure.class, failure.action, time(failure.at),
+      failure.count ? failure.count + " seen" : ""].filter(Boolean).join(" · "), "item-meta");
+    element(card, "p", failure.next);
+    element(card, "p", failure.cost == null ? "Cost unavailable" :
+      "Cost · " + failure.cost + " " + (fixitData.totals[failure.lane]?.unit || ""));
+    for (const [value, label] of [[failure.url, "Open failed run"], [failure.result, "Open result"]]) {
+      if (typeof value === "string" && /^https:\/\/github\.com\//i.test(value)) {
+        element(card, "a", label).href = value;
+      } else if (label === "Open result" && value) element(card, "p", value);
+    }
+    if (failure.logs) element(card, "pre", failure.logs);
+  }
+}
+
+async function refreshFixit() {
+  if (location.hash !== "#fix-it" || fixitLoading) return;
+  fixitLoading = true;
+  try {
+    if (demo) fixitData = fixitDemo();
+    else {
+      const response = await fetch("/api/mission/fixit", { cache: "no-store" });
+      if (!response.ok) throw new Error("Fix-it unavailable");
+      fixitData = await response.json();
+    }
+  } catch {
+    fixitData = { ...fixitData, problem: "Fix-it is temporarily unavailable." };
+  } finally {
+    fixitLoading = false;
+    if (location.hash === "#fix-it") drawFixit();
+  }
+}
+
+const renderBeforeFixit = renderScreens;
+renderScreens = function (data, offline = false) {
+  if (location.hash === "#fix-it") {
+    activeScreenData = data;
+    drawFixit();
+    refreshFixit();
+  } else {
+    fixitTab.removeAttribute("aria-current");
+    renderBeforeFixit(data, offline);
+  }
+};
+
+window.addEventListener("hashchange", () => {
+  if (location.hash === "#fix-it") {
+    drawFixit();
+    refreshFixit();
+  } else fixitTab.removeAttribute("aria-current");
+});
+refreshButton?.addEventListener("click", refreshFixit);
+if (location.hash === "#fix-it") {
+  drawFixit();
+  refreshFixit();
+}

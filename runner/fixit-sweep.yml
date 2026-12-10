@@ -1,0 +1,30 @@
+name: Fix-it sweep
+on:
+  schedule:
+    - cron: '*/30 * * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: apccs-fixit-sweep
+  cancel-in-progress: false
+
+permissions:
+  actions: write
+  contents: write
+  issues: write
+  pull-requests: write
+
+jobs:
+  sweep:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Sweep failed runs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FIXIT_READ_TOKEN: ${{ secrets.FIXIT_READ_TOKEN }}
+          APCCS_PROFILE: ${{ vars.APCCS_PROFILE || 'owner' }}
+        run: python3 code/apccs_fixit.py --scheduled
