@@ -69,3 +69,7 @@ for (const page of ["./", "index.html", "demo.html"]) {
 }
 APP_FILES.push("prior-art.html", "prior-art.js", "prior-art.css",
   "welcome.html", "welcome.js", "help.js", "help_test.html");
+
+// Route Fix-it requests straight to the loopback server.
+APP_FILES[APP_FILES.indexOf("sw.js")] =
+  new Request(new URL("sw.js", self.location.href), { cache: "reload" });

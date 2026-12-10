@@ -133,3 +133,77 @@ def classify_failure(text: str) -> dict:
         if re.search(pattern, text, re.IGNORECASE):
             return {"cause": cause, "fix": fix}
     return {"cause": "unknown", "fix": "Open the failed job log and check the first error."}
+
+
+_WORKER_LIST = load_workers
+_ROUTE_LADDER = route_task
+
+
+def load_workers(path: str | Path | None = None) -> list[dict]:
+    """Inputs: Registry path. Outputs: Validated profiled or legacy worker records.
+    Errors: Invalid registry or file access raises.
+    """
+    from apccs2_fixit import registry
+
+    workers = registry(path)
+    if isinstance(workers, list):
+        return _WORKER_LIST(path)
+    records = workers.get("workers")
+    if not isinstance(records, list) or not records:
+        raise ValueError("Expected a nonempty list of workers")
+    return _validated_worker_records(records)
+
+
+def _validated_worker_records(records):
+    seen = set()
+    for worker in records:
+        if not isinstance(worker, dict):
+            raise ValueError("Invalid worker record")
+        ident = worker.get("id")
+        if (not isinstance(ident, str) or not ident or ident in seen
+                or not isinstance(worker.get("name"), str) or not worker["name"].strip()
+                or worker.get("cost") not in ("free", "plan", "paid")
+                or worker.get("tier") not in (*TIERS, "manual")
+                or worker.get("lane") not in (*LANES, None)
+                or type(worker.get("auto_route")) is not bool
+                or not isinstance(worker.get("kinds"), list) or not worker["kinds"]
+                or any(kind not in KINDS for kind in worker["kinds"])
+                or worker.get("status") not in ("ready", "busy", "out", "blocked")
+                or "last_used" not in worker
+                or any(worker.get(field) is not None and not recorded_time(worker[field])
+                       for field in ("last_used", "out_until", "blocked_until"))):
+            raise ValueError("Invalid worker record")
+        seen.add(ident)
+    return records
+
+
+def workers_for_profile(workers: list[dict], profile: str, settings: dict | None, data: dict, now: datetime) -> list[dict]:
+    """Inputs: Workers, profile, ledger and time. Outputs: Eligible workers and blocked workers.
+    Errors: Invalid profile or settings raises.
+    """
+    from apccs2_fixit import profile_settings, repair_block
+
+    profile_settings(profile, settings)
+    effective = []
+    for worker in workers:
+        lane = worker["lane"] or worker["id"]
+        restricted = profile == "kid" and (
+            worker["cost"] != "free" or worker["tier"] not in ("local", "cloud")
+        )
+        metered = worker["lane"] is not None and repair_block(data, profile, settings, lane, now)
+        if restricted or metered:
+            worker = dict(worker, status="blocked", auto_route=False)
+        effective.append(worker)
+    return effective
+
+
+def route_task(workers: list[dict], kind: str, now: datetime, *, demo: bool = False,
+               profile: str = "owner", settings: dict | None=None, ledger: dict | None=None) -> dict:
+    """Inputs: Workers, task type, time and profile. Outputs: Route choice.
+    Errors: Invalid task or profile raises.
+    """
+    from apccs2_fixit import new_ledger, registry
+
+    if profile != "owner" or ledger is not None:
+        workers = workers_for_profile(workers, profile, settings or registry(), ledger or new_ledger(), now)
+    return _ROUTE_LADDER(workers, kind, now, demo=demo)

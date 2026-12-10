@@ -827,3 +827,109 @@ if (location.hash === "#bots") {
   drawBots(botsSnapshot);
   refreshBots();
 }
+
+const fixitTab = element(nav, "a", "Fix-it");
+fixitTab.href = "#fix-it";
+let fixitData;
+let fixitLoading;
+
+function fixitDemo() {
+  const at = new Date().toISOString();
+  return {
+    day: at.slice(0, 10),
+    as_of: at,
+    totals: { codex: { used: 5300, cap: 100000, unit: "tokens" },
+      opencode: { used: 7, cap: 60, unit: "minutes" } },
+    sources: { "deepseek-phone-bridge": "not checked" },
+    failures: [
+      { repo: "apccs", workflow: "Tests", job: "Python", class: "test-failure",
+        action: "fix task", result: "Queued fix for test_example", next: "Review the queued fix",
+        at, cost: null, lane: "codex", count: 1 },
+      { repo: "Opencode-", workflow: "OpenCode", job: "Build", class: "transient",
+        action: "rerun", result: "Failed-jobs rerun requested", next: "Check the rerun",
+        at, cost: 7, lane: "opencode", count: 2 }
+    ]
+  };
+}
+
+function drawFixit() {
+  main.replaceChildren();
+  botsTab.removeAttribute("aria-current");
+  fixitTab.setAttribute("aria-current", "page");
+  statusLine.textContent = demo ? "DEMO DATA" : "Fix-it";
+  const page = section(main, "fix-it", "Fix-it");
+  if (!fixitData) {
+    element(page, "p", "Loading Fix-it…");
+    return;
+  }
+  if (fixitData.problem) element(page, "p", fixitData.problem, "notice");
+  if (!fixitData.totals) return;
+  element(page, "h3", "Lane totals · " + fixitData.day + " UTC");
+  const totals = element(page, "ul");
+  for (const [lane, amount] of Object.entries(fixitData.totals)) {
+    const cap = amount.cap == null ? "" : " / " + amount.cap;
+    element(totals, "li", lane + " · " + amount.used + cap + " " + amount.unit);
+  }
+  for (const [repo, state] of Object.entries(fixitData.sources)) {
+    if (state !== "checked") element(page, "p", repo + " · " + state, "notice");
+  }
+  element(page, "h3", "Recent failures");
+  if (!fixitData.failures.length) element(page, "p", "No recent failures.");
+  for (const failure of fixitData.failures) {
+    const card = element(page, "article", "", "item");
+    element(card, "h4", [failure.repo, failure.workflow, failure.job].filter(Boolean).join(" · "));
+    element(card, "p", [failure.class, failure.action, time(failure.at),
+      failure.count ? failure.count + " seen" : ""].filter(Boolean).join(" · "), "item-meta");
+    element(card, "p", failure.next);
+    element(card, "p", failure.cost == null ? "Cost unavailable" :
+      "Cost · " + failure.cost + " " + (fixitData.totals[failure.lane]?.unit || ""));
+    for (const [value, label] of [[failure.url, "Open failed run"], [failure.result, "Open result"]]) {
+      if (typeof value === "string" && /^https:\/\/github\.com\//i.test(value)) {
+        element(card, "a", label).href = value;
+      } else if (label === "Open result" && value) element(card, "p", value);
+    }
+    if (failure.logs) element(card, "pre", failure.logs);
+  }
+}
+
+async function refreshFixit() {
+  if (location.hash !== "#fix-it" || fixitLoading) return;
+  fixitLoading = true;
+  try {
+    if (demo) fixitData = fixitDemo();
+    else {
+      const response = await fetch("/api/mission/fixit", { cache: "no-store" });
+      if (!response.ok) throw new Error("Fix-it unavailable");
+      fixitData = await response.json();
+    }
+  } catch {
+    fixitData = { ...fixitData, problem: "Fix-it is temporarily unavailable." };
+  } finally {
+    fixitLoading = false;
+    if (location.hash === "#fix-it") drawFixit();
+  }
+}
+
+const renderBeforeFixit = renderScreens;
+renderScreens = function (data, offline = false) {
+  if (location.hash === "#fix-it") {
+    activeScreenData = data;
+    drawFixit();
+    refreshFixit();
+  } else {
+    fixitTab.removeAttribute("aria-current");
+    renderBeforeFixit(data, offline);
+  }
+};
+
+window.addEventListener("hashchange", () => {
+  if (location.hash === "#fix-it") {
+    drawFixit();
+    refreshFixit();
+  } else fixitTab.removeAttribute("aria-current");
+});
+refreshButton?.addEventListener("click", refreshFixit);
+if (location.hash === "#fix-it") {
+  drawFixit();
+  refreshFixit();
+}

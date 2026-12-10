@@ -1,3 +1,4 @@
+{"workers":
 [
   {
     "id": "codex",
@@ -159,4 +160,38 @@
     "last_used": null,
     "notes": "Architecture only."
   }
-]
+],
+  "daily_caps": {
+    "codex": 100000,
+    "opencode": 60,
+    "muse": 5,
+    "deepseek": 10,
+    "github": 20
+  },
+  "units": {
+    "codex": "tokens",
+    "opencode": "minutes",
+    "muse": "reruns",
+    "deepseek": "reruns",
+    "github": "reruns"
+  },
+  "profiles": {
+    "owner": {
+      "lanes": "all",
+      "allow_merges": true
+    },
+    "kid": {
+      "lanes": [
+        "opencode",
+        "deepseek",
+        "github"
+      ],
+      "allow_merges": false,
+      "daily_caps": {
+        "opencode": 10,
+        "deepseek": 1,
+        "github": 2
+      }
+    }
+  }
+}
