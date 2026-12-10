@@ -271,3 +271,290 @@ if (demo) {
   refresh();
   setInterval(refresh, REFRESH_MS);
 }
+
+// The screens API keeps session credentials separate from dashboard data.
+const screenProjects = ["apccs", "uclrcde", "Opencode-", "deepseek-phone-bridge", "workflows",
+  "omniguide", "corolla-obd"];
+const screenSnapshots = new Map();
+const screenStatus = document.createElement("p");
+screenStatus.setAttribute("role", "status");
+const projectLabel = element(nav, "label", "Project", "screen-field");
+const projectSelect = element(projectLabel, "select");
+for (const repo of ["", ...screenProjects]) {
+  element(projectSelect, "option", repo || "All projects").value = repo;
+}
+for (const [id, title] of [["approvals", "Approvals"], ["logs", "Log viewer"], ["projects", "Projects"]]) {
+  element(nav, "a", title).href = "#" + id;
+}
+let screenRequest = 0;
+let sessionToken;
+let logMode = "Summary";
+let logSearch = "";
+let activeScreenData;
+const confirmation = element(document.body, "dialog", "", "approval-sheet");
+confirmation.setAttribute("aria-labelledby", "confirmation-title");
+projectSelect.addEventListener("change", () => refresh());
+if (demo) refresh();
+
+async function refresh(force = false) {
+  // The existing dashboard bootstrap runs before the screen controls are initialized.
+  await Promise.resolve();
+  const serial = ++screenRequest;
+  const project = projectSelect.value;
+  if (demo) {
+    renderScreens(demoScreens(project));
+    return;
+  }
+  const key = "mission-screens:" + project;
+  if (activeScreenData?.project !== project) {
+    main.replaceChildren();
+    statusLine.textContent = "Loading " + (project || "all projects") + "…";
+  }
+  try {
+    const query = new URLSearchParams({ project });
+    if (force) query.set("refresh", "1");
+    const response = await fetch("/api/mission/screens?" + query, { cache: "no-store" });
+    if (!response.ok) throw new Error("Screens unavailable");
+    const data = await response.json();
+    screenSnapshots.set(project, data);
+    try {
+      localStorage.setItem(key, JSON.stringify(data));
+    } catch {
+      // Screen data is still available in memory.
+    }
+    if (serial === screenRequest) renderScreens(data);
+  } catch {
+    if (serial !== screenRequest) return;
+    let data = screenSnapshots.get(project);
+    try {
+      data ||= JSON.parse(localStorage.getItem(key));
+    } catch {
+      // The browser can disable local storage.
+    }
+    if (data?.lanes) renderScreens(data, true);
+    else statusLine.textContent = "Offline · no saved project data";
+  }
+}
+
+function render(data) {
+  // Old cached snapshots are handled by the screens bootstrap.
+  if (data.projects) renderScreens(data);
+}
+
+function cardButton(parent, label, callback) {
+  const button = element(parent, "button", label);
+  button.type = "button";
+  button.addEventListener("click", callback);
+  return button;
+}
+
+function drawApprovals(data, now, offline) {
+  const block = section(main, "approvals", "Approvals");
+  block.id = "approvals";
+  const waiting = element(block, "h3", "Waiting for you");
+  waiting.id = "waiting";
+  const list = element(block, "ul", "", "items");
+  if (!data.lanes.waiting.length) element(block, "p", "No items in the available data.", "muted");
+  for (const entry of data.lanes.waiting) {
+    if (!entry.builder) {
+      showRow(list, entry, now);
+      continue;
+    }
+    const item = element(element(list, "li"), "article", "", "item");
+    element(item, "span", entry.repo + " · #" + entry.number, "item-meta");
+    element(item, "strong", entry.title);
+    const changed = Number.isInteger(entry.changed_files) ? entry.changed_files + " files changed" : "File count unavailable";
+    element(item, "span", [entry.builder, changed, entry.state, entry.held ? "Held" : ""].filter(Boolean).join(" · "), "item-meta");
+    if (entry.review) element(item, "span", "you review this one", "review-badge");
+    const actions = element(item, "div", "", "screen-actions");
+    if (demo) {
+      cardButton(actions, "Open", () => { screenStatus.textContent = "Demo pull request #" + entry.number; });
+    } else if (allowedPath(entry.path)) {
+      element(actions, "a", "Open").href = "https://github.com" + entry.path;
+    }
+    for (const [label, action] of [["Merge", "merge"], ["Hold", "hold"]]) {
+      const button = cardButton(actions, label, () => confirmApproval(entry, action, label));
+      button.disabled = offline || !entry.head || (action === "hold" && entry.held) ||
+        (action === "merge" && ["Checks failed", "Checks unavailable"].includes(entry.state));
+    }
+  }
+}
+
+function confirmApproval(entry, action, label) {
+  confirmation.replaceChildren();
+  const heading = element(confirmation, "h2", label + " pull request?");
+  heading.id = "confirmation-title";
+  element(confirmation, "p", entry.repo + " · #" + entry.number);
+  element(confirmation, "p", entry.title);
+  element(confirmation, "p", entry.state);
+  if (entry.review) element(confirmation, "p", "you review this one", "review-badge");
+  const feedback = element(confirmation, "p");
+  feedback.setAttribute("role", "status");
+  const actions = element(confirmation, "div", "", "screen-actions");
+  const cancel = cardButton(actions, "Cancel", () => confirmation.close());
+  const submit = cardButton(actions, label, async () => {
+    submit.disabled = true;
+    cancel.disabled = true;
+    feedback.textContent = demo ? "Simulating…" : "Sending to GitHub…";
+    let outcome = action === "merge" ? "Merged" : "Held";
+    try {
+      if (demo) {
+        actInDemo(entry, action);
+      } else {
+        if (!sessionToken) {
+          const session = await fetch("/api/mission/session", { cache: "no-store" });
+          if (!session.ok) throw new Error("Open Mission Control on the phone to continue.");
+          sessionToken = (await session.json()).token;
+        }
+        const response = await fetch("/api/mission/approval", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-Mission-Session": sessionToken },
+          body: JSON.stringify({ action, repo: entry.repo, pr: entry.number, head: entry.head })
+        });
+        const result = await response.json();
+        if (response.status === 403) sessionToken = undefined;
+        if (!response.ok) throw new Error(result.result || result.reason || "GitHub action failed");
+        outcome = result.result;
+      }
+      confirmation.close();
+      screenStatus.textContent = (demo ? "Demo · " : "") + outcome +
+        " " + entry.repo + " #" + entry.number;
+      refresh(!demo);
+    } catch (error) {
+      feedback.textContent = error.message;
+      cancel.disabled = false;
+      submit.disabled = false;
+    }
+  });
+  confirmation.showModal();
+  cancel.focus();
+}
+
+confirmation.addEventListener("cancel", event => {
+  if (confirmation.querySelector("button:disabled")) event.preventDefault();
+});
+
+function drawProjects(data, now) {
+  const block = section(main, "projects", "Projects");
+  for (const repo of data.project ? [data.project] : screenProjects) {
+    const project = data.projects[repo] || {};
+    const group = element(block, "details", "", "project-detail");
+    group.open = repo === data.project;
+    element(group, "summary", repo + " · " + (project.open_count == null ? "PR count unavailable" : project.open_count + " open PRs"));
+    const merged = project.merged || [];
+    if (!merged.length) element(group, "p", project.merged ? "No merged PRs" : "Merge history unavailable", "muted");
+    const list = element(group, "ul", "", "items");
+    for (const entry of merged) showRow(list, entry, now);
+  }
+}
+
+function drawLogs(data) {
+  const block = section(main, "logs", "Log viewer");
+  const controls = element(block, "div", "", "log-controls");
+  const view = element(element(controls, "label", "View", "screen-field"), "select");
+  for (const mode of ["Summary", "Full", "Milestones", "Chronological"]) element(view, "option", mode);
+  view.value = logMode;
+  const search = element(element(controls, "label", "Search logs", "screen-field"), "input");
+  search.type = "search";
+  search.value = logSearch;
+  for (const [source, available] of Object.entries(data.log_sources || {})) {
+    if (!available) element(block, "p", source + " log unavailable", "notice");
+  }
+  const results = element(block, "ul", "", "items");
+  function update() {
+    logMode = view.value;
+    logSearch = search.value;
+    const needle = logSearch.trim().toLowerCase();
+    let rows = data.logs.filter(entry => (logMode !== "Milestones" || entry.milestone) &&
+      [entry.repo, entry.title, entry.source, entry.state, time(entry.at), ...(entry.details || [])]
+        .join(" ").toLowerCase().includes(needle));
+    if (logMode === "Summary") rows = rows.slice(0, 20);
+    if (logMode === "Chronological") rows.reverse();
+    results.replaceChildren();
+    if (!rows.length) element(results, "li", "No matching entries.", "muted");
+    for (const entry of rows) {
+      const item = element(element(results, "li"), "article", "", "item");
+      element(item, "span", [time(entry.at), entry.repo, entry.source].join(" · "), "item-meta");
+      const title = element(item, !demo && allowedPath(entry.path) ? "a" : "strong", entry.title);
+      if (title.tagName === "A") title.href = "https://github.com" + entry.path;
+      element(item, "span", entry.state, "item-meta");
+      if (logMode !== "Summary") {
+        for (const detail of entry.details || []) element(item, "span", detail, "item-detail log-detail");
+      }
+    }
+  }
+  view.addEventListener("change", update);
+  search.addEventListener("input", update);
+  update();
+}
+
+function allowedPath(path) {
+  return /^\/[a-z0-9-]+\/(?:apccs|uclrcde|Opencode-|deepseek-phone-bridge|workflows|omniguide|corolla-obd)\/(?:pull|issues|actions\/runs)\/[1-9]\d*$/i.test(path);
+}
+
+function renderScreens(data, offline = false) {
+  activeScreenData = data;
+  main.replaceChildren(screenStatus);
+  const now = demo ? Date.parse(data.as_of) : Date.now();
+  const notices = Object.entries(data.sources).filter(([, source]) => source.status !== "live");
+  statusLine.textContent = [demo ? "DEMO DATA" : offline ? "Offline · saved data" : "GitHub activity",
+    data.project || "All projects", data.as_of ? "As of " + time(data.as_of) : "No saved data"].join(" · ");
+  if (notices.length) {
+    element(main, "p", notices.map(([repo, source]) => repo + " · " + source.status).join(" | "), "notice");
+  }
+  drawApprovals(data, now, offline);
+  drawLogs(data);
+  drawProjects(data, now);
+  const grid = element(main, "div", "", "lane-grid");
+  for (const id of ["builder", "research", "phone", "folder", "models"]) drawLane(grid, data, id, now);
+  drawFlow(data, now);
+  const flowLanes = element(main, "div", "", "lane-grid");
+  for (const id of ["owner", "architect", "pulls"]) drawLane(flowLanes, data, id, now);
+}
+
+let demoData;
+
+function demoScreens(project) {
+  if (!demoData) {
+    const data = fixture();
+    const [review] = data.lanes.waiting;
+    Object.assign(review, { number: 42, builder: "ChatGPT", changed_files: 3, review: true, head: "a".repeat(40) });
+    const failed = { ...review, repo: "Opencode-", number: 17, builder: "OpenCode",
+      title: "Update the benchmark runner", state: "Checks failed", review: false };
+    data.lanes.waiting.push(failed);
+    const merge = data.lanes.owner[0];
+    data.projects = Object.fromEntries(screenProjects.map(repo => [repo, {
+      open_count: data.lanes.waiting.filter(entry => entry.repo === repo && entry.builder).length,
+      merged: repo === merge.repo ? [merge] : []
+    }]));
+    data.logs = [
+      { ...review, title: "Hold #41", source: "Action", state: "Held" },
+      { ...review, repo: "Opencode-", title: "Termux access #24", source: "Termux", state: "finished",
+        details: ["exit_code · 0"] },
+      { ...data.lanes.phone[1], source: "Phone job" },
+      { ...merge, source: "Merge", milestone: true },
+      { ...review, repo: "deepseek-phone-bridge", title: "Build Android APK", source: "Workflow run",
+        state: "success", milestone: true },
+      { ...merge, repo: "omniguide", title: "Demo release", source: "Release", state: "Published", milestone: true }
+    ];
+    demoData = data;
+  }
+  const matches = entry => !project || entry.repo === project;
+  const lanes = Object.fromEntries(Object.entries(demoData.lanes).map(([key, rows]) => [key, rows.filter(matches)]));
+  return { ...demoData, project, lanes, logs: demoData.logs.filter(matches).sort((a, b) => Date.parse(b.at) - Date.parse(a.at)),
+    activity: Object.fromEntries(Object.entries(lanes).map(([key, rows]) => [key, rows[0]])) };
+}
+
+function actInDemo(entry, action) {
+  const at = demoData.as_of;
+  demoData.logs.unshift({ ...entry, at, title: (action === "merge" ? "Merge" : "Hold") + " #" + entry.number,
+    state: action === "merge" ? "Merged" : "Held", source: "Action", milestone: action === "merge" });
+  if (action === "hold") {
+    entry.held = true;
+    return;
+  }
+  demoData.lanes.waiting = demoData.lanes.waiting.filter(item => item !== entry);
+  const project = demoData.projects[entry.repo];
+  project.open_count -= 1;
+  project.merged.unshift({ ...entry, at, state: "Merged" });
+}

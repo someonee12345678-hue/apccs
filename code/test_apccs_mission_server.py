@@ -503,5 +503,176 @@ class MissionDashboardTests(unittest.TestCase):
             self.assertEqual(handle_mission_request(config, _get("xdemo.html"), NOW)["http_status"], 400)
 
 
+class MissionControlScreenTests(unittest.TestCase):
+    print("Canary check: MISSION = CONTROL -> screens")
+
+    def test_320_01_approval_post_executes_signed_in_cli_and_audits_refusal(self) -> None:
+        """Inputs: a fake GitHub CLI and local requests. Outputs: assertions. Errors: unexpected behavior."""
+        import sys
+        from datetime import timedelta
+        from apccs_mission_server import APPROVAL_PATH, SESSION_PATH, MissionScreens
+
+        head = "b" * 40
+
+        class FakeGitHub:
+            mode = "cli"
+            failed = False
+
+            def get(self, endpoint: str) -> dict | list:
+                """Inputs: GitHub endpoint. Outputs: fixture reply. Errors: unknown endpoint."""
+                if endpoint.endswith("/pulls/12"):
+                    return {"state": "open", "head": {"sha": head}}
+                if "/check-runs?" in endpoint:
+                    return {"check_runs": [{"conclusion": "failure" if self.failed else "success"}]}
+                if "/statuses?" in endpoint:
+                    return []
+                raise AssertionError(endpoint)
+
+        with _made_up_config() as (config, folder):
+            cli = folder / "gh"
+            calls = folder / "calls.jsonl"
+            with open("gh.py", "w", encoding="utf-8") as handle:
+                handle.write(
+                    f"#!{sys.executable}\nimport json, sys\n"
+                    f"with open({str(calls)!r}, 'a') as handle:\n"
+                    "    handle.write(json.dumps(sys.argv[1:]) + '\\n')\n"
+                )
+            Path("gh.py").rename(cli)
+            cli.chmod(0o700)
+            github = FakeGitHub()
+            github.env = {"PATH": str(folder)}
+            audit = folder / "actions.jsonl"
+            config["screens"] = MissionScreens(dict(config, actions_path=audit,
+                                                    screens_client_factory=lambda: github))
+            host = {"Host": "127.0.0.1:8765"}
+            request = {"path": APPROVAL_PATH, "method": "POST", "client_ip": "127.0.0.1",
+                       "headers": host, "body": json.dumps(
+                           {"repo": "apccs", "pr": 12, "head": head, "action": "merge"})}
+            self.assertEqual(handle_mission_request(config, request, NOW)["http_status"], 403)
+            session = {"path": SESSION_PATH, "method": "GET", "client_ip": "127.0.0.1", "headers": host}
+            response = handle_mission_request(config, session, NOW)
+            self.assertEqual(response["headers"]["Cache-Control"], "no-store")
+            token = response["body"]["token"]
+            request["headers"] = dict(host, **{"X-Mission-Session": token})
+            for changes, expected in (({"method": "GET"}, 405), ({"client_ip": "127.0.0.2"}, 403),
+                                      ({"headers": dict(request["headers"], Origin="https://example.com")}, 403),
+                                      ({"path": APPROVAL_PATH + "?demo=1"}, 400)):
+                self.assertEqual(handle_mission_request(config, dict(request, **changes), NOW)["http_status"], expected)
+            self.assertEqual(handle_mission_request(config, request, NOW + timedelta(days=1))["http_status"], 403)
+            self.assertFalse(calls.exists())
+
+            github.failed = True
+            refused = handle_mission_request(config, request, NOW)
+            self.assertEqual((refused["http_status"], refused["body"]["result"]), (409, "Checks failed"))
+            self.assertFalse(calls.exists())
+            github.failed = False
+            self.assertEqual(handle_mission_request(config, request, NOW)["body"]["result"], "Merge accepted by GitHub")
+            payload = json.loads(request["body"])
+            hold = dict(request, body=json.dumps(dict(payload, action="hold")))
+            self.assertEqual(handle_mission_request(config, hold, NOW)["body"]["result"], "Held")
+            changed = dict(request, body=json.dumps(dict(payload, head="c" * 40)))
+            self.assertEqual(handle_mission_request(config, changed, NOW)["http_status"], 409)
+
+            self.assertEqual([json.loads(line) for line in calls.read_text().splitlines()], [
+                ["pr", "merge", "12", "--repo", "someonee12345678-hue/apccs", "--squash",
+                 "--match-head-commit", head],
+                ["pr", "edit", "12", "--repo", "someonee12345678-hue/apccs", "--add-label", "hold"],
+            ])
+            records = [json.loads(line) for line in audit.read_text().splitlines()]
+            self.assertEqual([(row["action"], row["result"]) for row in records[:3]],
+                             [("merge", "Checks failed"), ("merge", "Merge accepted by GitHub"), ("hold", "Held")])
+            self.assertEqual(records[0]["repo"], "apccs")
+            self.assertEqual(records[0]["pr"], 12)
+            self.assertEqual(records[0]["time"], NOW.isoformat())
+            self.assertNotIn(token, audit.read_text())
+
+    def test_320_02_log_parsers_keep_valid_events_and_skip_malformed_lines(self) -> None:
+        """Inputs: valid and malformed action and phone lines. Outputs: assertions. Errors: unexpected behavior."""
+        from apccs_mission_server import log_rows
+
+        stamp = "2026-12-10T21:30:00Z"
+        action = dict(time=stamp, repo="corolla-obd", pr=7, action="hold", result="Held")
+        phone = dict(time=stamp, event="finished", issue=7, exit_code=0, script="private fixture")
+        self.assertEqual(log_rows(["{", "4", json.dumps(dict(action, time="yesterday")),
+                                   json.dumps(dict(action, pr=True)), json.dumps(action)], "Action"),
+                         [{"repo": "corolla-obd", "title": "Hold #7", "state": "Held", "at": stamp,
+                           "source": "Action", "details": []}])
+        self.assertEqual(log_rows([json.dumps(dict(phone, issue=None)), json.dumps(phone)], "Termux"),
+                         [{"repo": "Opencode-", "title": "Termux access #7", "state": "finished",
+                           "at": stamp, "source": "Termux", "details": ["exit_code · 0"]}])
+
+    def test_320_03_project_filter_applies_to_all_lanes_and_logs(self) -> None:
+        """Inputs: made-up lanes and project queries. Outputs: assertions. Errors: unexpected behavior."""
+        from apccs_mission_server import LANES, PROJECTS, SCREENS_PATH, MissionScreens, project_snapshot
+
+        def entry(repo: str) -> dict:
+            """Inputs: project name. Outputs: a dated fixture row. Errors: none."""
+            return {"repo": repo, "at": "2026-12-10T18:00:00Z"}
+
+        repo = "corolla-obd"
+        sources = {name: {"lanes": {lane: [entry(name)] for lane in LANES},
+                          "open_count": 3, "merged": [entry(name)]} for name in PROJECTS}
+        snapshot = project_snapshot(sources, repo, [entry(repo), entry("omniguide")])
+        self.assertEqual(set(snapshot["sources"]), {repo})
+        self.assertEqual(set(snapshot["projects"]), set(PROJECTS))
+        self.assertEqual(snapshot["projects"][repo], {"open_count": 3, "merged": [entry(repo)]})
+        self.assertEqual(snapshot["logs"], [entry(repo)])
+        self.assertEqual(snapshot["lanes"], {lane: [entry(repo)] for lane in LANES})
+        self.assertEqual(snapshot["activity"], {lane: entry(repo) for lane in LANES})
+        with self.assertRaises(ValueError):
+            project_snapshot(sources, "unlisted", [])
+        with _made_up_config() as (config, folder):
+            screens = MissionScreens(dict(config, actions_path=folder / "actions.jsonl",
+                                          termux_access_path=folder / "access.jsonl"))
+            screens.sources = sources
+            screens.attempt = NOW
+            config["screens"] = screens
+            request = {"path": SCREENS_PATH + "?project=corolla-obd", "method": "GET",
+                       "client_ip": "127.0.0.1", "headers": {"Host": "127.0.0.1"}}
+            self.assertEqual(handle_mission_request(config, request, NOW)["body"]["lanes"], snapshot["lanes"])
+            request["path"] = SCREENS_PATH + "?project=unlisted"
+            self.assertEqual(handle_mission_request(config, request, NOW)["http_status"], 400)
+
+    def test_320_04_collect_counts_merges_badges_and_workflow_milestones(self) -> None:
+        """Inputs: pull, file, check and workflow fixtures. Outputs: assertions. Errors: unexpected behavior."""
+        from apccs_mission_server import GitHubUnavailable, collect_screen_repo
+
+        stamp = "2026-12-10T18:00:00Z"
+        pull = {"number": 3, "head": {"sha": "a" * 40, "ref": "muse/3"},
+                "state": "open", "title": "Example", "created_at": stamp, "updated_at": stamp}
+
+        class FixtureGitHub:
+            mode = "public"
+
+            def get(self, endpoint: str) -> dict | list:
+                """Inputs: GitHub endpoint. Outputs: fixture reply. Errors: unknown endpoint."""
+                resource = endpoint.split("/corolla-obd/")[1]
+                if resource.startswith("pulls?state=all"):
+                    merged = [dict(pull, number=n, state="closed", merged_at=stamp) for n in range(10, 34)]
+                    return [pull, dict(pull, number=4, draft=True), *merged]
+                if resource.startswith("pulls/3/files?"):
+                    return [{"filename": "example.py", "previous_filename": ".github/workflows/build.yml"}]
+                if resource == "pulls/3":
+                    return {"changed_files": 1}
+                if "check-runs?" in resource:
+                    return {"check_runs": [{"conclusion": "success"}]}
+                if "statuses?" in resource or resource.startswith("releases?"):
+                    return []
+                if resource.startswith("actions/runs?"):
+                    return {"workflow_runs": [{"name": "Build APK", "id": 9, "run_number": 2,
+                                               "conclusion": "success", "updated_at": stamp}]}
+                raise GitHubUnavailable
+
+        data = collect_screen_repo(FixtureGitHub(), "corolla-obd")
+        self.assertEqual(data["open_count"], 2)
+        self.assertEqual(len(data["merged"]), 20)
+        self.assertEqual(len(data["lanes"]["waiting"]), 1)
+        card = data["lanes"]["waiting"][0]
+        self.assertEqual((card["builder"], card["changed_files"], card["review"], card["state"]),
+                         ("Muse", 1, True, "Checks passed"))
+        self.assertEqual(len([entry for entry in data["logs"] if entry["milestone"]]), 25)
+        self.assertEqual(data["logs"][-1]["title"], "Build APK")
+
+
 if __name__ == "__main__":
     unittest.main()

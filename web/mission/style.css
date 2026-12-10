@@ -100,3 +100,84 @@ span.dot {
 .flow-chart line { stroke: #91a8bc; stroke-width: 2; }
 .flow-chart marker path { fill: #91a8bc; }
 .flow-chart circle { fill: var(--dot); }
+
+.screen-field {
+  display: grid;
+  gap: 0.25rem;
+}
+
+.screen-field select, .screen-field input,
+.screen-actions > *, .project-detail summary {
+  min-height: 44px;
+  font: inherit;
+}
+
+.screen-field select, .screen-field input {
+  width: 100%;
+}
+
+.screen-actions, .log-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 0.5rem;
+}
+
+.screen-actions > * {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.4rem 0.85rem;
+  border: 1px solid currentColor;
+  border-radius: 0.5rem;
+}
+
+.approval-sheet {
+  position: fixed;
+  inset: auto 0 0;
+  margin: 0 auto;
+  width: min(100%, 36rem);
+  max-width: 100%;
+  border-radius: 1rem 1rem 0 0;
+  padding: 1rem;
+}
+
+.approval-sheet::backdrop {
+  background: rgb(0 0 0 / 55%);
+}
+
+.review-badge {
+  font-weight: 700;
+  text-decoration: underline;
+  text-decoration-style: dotted;
+}
+
+.log-detail {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.project-detail summary {
+  display: list-item;
+  align-content: center;
+  cursor: pointer;
+}
+
+.approval-sheet {
+  color: #ebf1f9;
+  background: #152232;
+  border: 1px solid #405a73;
+}
+
+.screen-actions > * {
+  color: #def5ff;
+  background: #203448;
+}
+
+.screen-actions > :disabled {
+  opacity: 0.55;
+}
+
+.log-controls > .screen-field:last-child {
+  flex: 1 1 12rem;
+  min-width: 0;
+}

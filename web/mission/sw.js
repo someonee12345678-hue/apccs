@@ -53,3 +53,8 @@ self.addEventListener("fetch", event => {
     return saved || fetch(event.request);
   }));
 });
+
+// The screens API has its own browser snapshot store. Retire the previous dashboard response.
+self.addEventListener("activate", event => {
+  event.waitUntil(caches.open(CACHE_NAME).then(cache => cache.delete(DASHBOARD_URL)));
+});
