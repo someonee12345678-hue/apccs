@@ -60,6 +60,7 @@ One frozen test uses the owner's real name as sample text for the name-hiding ch
 ## Mission Control v2 on Android
 
 In Termux, from the APCCS checkout, run `sh scripts/termux_start_mission.sh`.
+For exact Vancouver daylight-saving rules on the phone, run `pip install tzdata` (or `pkg install tzdata`).
 Keep Termux running and open [Mission Control](http://127.0.0.1:8765/) in Chrome.
 Open Chrome's three-dot menu and tap **Add to Home screen**. Use the new icon to
 reopen the dashboard. If your existing `~/.apccs_mission.json` sets a custom port,

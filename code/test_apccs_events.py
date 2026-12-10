@@ -13,8 +13,8 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
-from zoneinfo import ZoneInfo
 
+from apccs2_timezone import vancouver_tz
 import apccs_events as events_module
 from apccs_events import (
     build_mission_snapshot,
@@ -28,7 +28,7 @@ from apccs_logs import append_and_verify_log_v2_chain, build_eight_line_log_v2_r
 
 
 NOW = datetime(2026, 11, 8, 17, 20, 0, tzinfo=timezone.utc)
-EXPECTED_FIRST_LOG_TIME = (datetime(2026, 11, 8, 1, 0, tzinfo=ZoneInfo("America/Vancouver"))
+EXPECTED_FIRST_LOG_TIME = (datetime(2026, 11, 8, 1, 0, tzinfo=vancouver_tz())
                            .astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
 AGENT_MAP = {"builder-claude": "Claude", "gem-bot": "Gemini"}
 

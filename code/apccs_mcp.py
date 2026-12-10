@@ -21,8 +21,8 @@ from pathlib import Path
 import re
 from typing import Any
 from urllib.parse import urlsplit
-from zoneinfo import ZoneInfo
 
+from apccs2_timezone import vancouver_tz
 from apccs_core import sha256
 from apccs_logs import append_and_verify_log_v2_chain, build_eight_line_log_v2_record
 from apccs_status import check_batch_needs_and_format_status_card, read_batch_status_cards
@@ -43,7 +43,7 @@ TOOLS_LIST_CACHE_SCOPE = "public"
 SERVER_NAME = "apccs-mcp"
 LOCAL_ORIGIN_HOSTS = ("127.0.0.1", "localhost")
 LOG_AGENT_CODE = "CL"
-LOG_TIME_ZONE = ZoneInfo("America/Vancouver")
+LOG_TIME_ZONE = vancouver_tz()
 
 _NO_ARGUMENTS = {"type": "object", "properties": {}, "additionalProperties": False}
 APCCS_MCP_TOOLS = (
