@@ -352,5 +352,152 @@ class TestConductor338(unittest.TestCase):
         self.assertEqual(handle_mission_request(config, request, NOW)["http_status"], 403)
 
 
+class AutoMergeV3RecoveryTests(unittest.TestCase):
+    def recovery_fixture(self) -> None:
+        """Inputs: A new test instance.
+        Outputs: Fake builder PR and failed run metadata.
+        Errors: None.
+        """
+        self.repo = "example/apccs"
+        self.pull = {"number": 17, "node_id": "example-id", "merged_at": "2026-12-10T20:00:00Z",
+                     "base": {"ref": "main"}, "merge_commit_sha": "example-merge",
+                     "head": {"ref": "opencode/example", "repo": {"full_name": self.repo}}}
+        self.run = {"id": 41, "head_sha": "example-merge", "head_branch": "main",
+                    "event": "workflow_dispatch", "status": "completed", "conclusion": "failure"}
+
+    def test_354_revert_window_and_exact_main_commit(self) -> None:
+        """Inputs: Test receipts with varying SHAs, outcomes and times.
+        Outputs: Only a failure for the merged SHA within 30 minutes qualifies.
+        Errors: Assertions on a policy regression.
+        """
+        from apccs2_conductor import regression_run
+
+        self.recovery_fixture()
+        failed = "2026-12-10T20:30:00Z"
+        self.assertTrue(regression_run(self.pull, self.run, failed, self.repo))
+        for override in ({"head_sha": "other"}, {"head_branch": "feature"},
+                         {"conclusion": "success"}, {"event": "pull_request"}):
+            self.assertFalse(regression_run(self.pull, {**self.run, **override}, failed, self.repo))
+        for outside in ("2026-12-10T19:59:59Z", "2026-12-10T20:30:01Z", None):
+            self.assertFalse(regression_run(self.pull, self.run, outside, self.repo))
+
+    def test_354_red_main_creates_one_revert_dispatches_proof_and_posts_card(self) -> None:
+        """Inputs: Two ticks with the same red main receipt.
+        Outputs: One revert, test dispatch, auto-merge mutation and card.
+        Errors: Assertions on a policy regression.
+        """
+        from unittest.mock import Mock
+        from apccs2_conductor import main_test_state, REVERT_MARKER, REVERT_CARD
+
+        self.recovery_fixture()
+        github = Mock()
+        branch = {"ref": "revert-example", "sha": "revert-sha", "repo": {"full_name": self.repo}}
+        revert = {"number": 18, "node_id": "revert-id", "state": "open", "draft": False,
+                  "base": {"ref": "main"}, "user": {"login": "github-actions[bot]"},
+                  "body": f"{REVERT_MARKER}\nOriginal PR #17, commit example-merge.",
+                  "head": branch, "labels": []}
+        card = []
+        mutations = []
+
+        def request(method: str, path: str, body: dict | None = None, **kwargs: object) -> dict | list | None:
+            """Inputs: A fake REST call.
+            Outputs: The canned response or recorded card.
+            Errors: Unknown paths raise AssertionError.
+            """
+            if method == "POST":
+                if path == "issues/17/comments":
+                    card.append({"id": 19, "body": body["body"], "user": {"login": "github-actions[bot]"}})
+                return None
+            if path == "commits/main":
+                return {"sha": "example-merge"}
+            if "runs?branch=main" in path:
+                return {"workflow_runs": [self.run]}
+            if "runs?head_sha=" in path:
+                return {"workflow_runs": []}
+            if path == "pulls/17":
+                return self.pull
+            if path == "pulls/18":
+                return revert
+            if path.startswith("pulls?state=all"):
+                return [revert] if mutations else []
+            if path == "contents/STOP?ref=main":
+                return None
+            raise AssertionError(path)
+
+        def pages(path: str, key: str | None = None) -> list[dict]:
+            """Inputs: A fake paginated REST path.
+            Outputs: Failed jobs, associated PRs, or comments.
+            Errors: Unknown paths raise AssertionError.
+            """
+            if "/jobs?" in path:
+                return [{"name": "Frozen files and all tests", "conclusion": "failure",
+                         "completed_at": "2026-12-10T20:06:00Z"}]
+            if path.startswith("commits/example-merge/pulls"):
+                return [{"number": 17}]
+            if path.startswith("issues/17/comments"):
+                return card
+            if path.startswith("issues?state=open"):
+                return []
+            raise AssertionError(path)
+
+        def graphql(path: str, method: str | None = None, data: dict | None = None) -> dict:
+            """Inputs: A fake repository read or GraphQL mutation.
+            Outputs: Settings, a created revert, or a recorded auto-merge.
+            Errors: An incorrect rollback SHA fails the assertion.
+            """
+            if path == f"repos/{self.repo}":
+                return {"allow_auto_merge": True}
+            mutations.append(data)
+            if "revertPullRequest" in data["query"]:
+                return {"data": {"revertPullRequest": {"revertPullRequest": {"number": 18}}}}
+            self.assertEqual(data["variables"]["input"]["expectedHeadOid"], "revert-sha")
+            revert["auto_merge"] = {"merge_method": "squash"}
+            return {"data": {"enablePullRequestAutoMerge": {"pullRequest": {"number": 18}}}}
+
+        github.request.side_effect = request
+        github.pages.side_effect = pages
+        self.assertFalse(main_test_state(github, graphql, self.repo, "owner"))
+        self.assertFalse(main_test_state(github, graphql, self.repo, "owner"))
+        self.assertEqual(len(mutations), 2)
+        github.request.assert_any_call("POST", "actions/workflows/apccs-tests.yml/dispatches",
+                                       {"ref": "revert-example"})
+        self.assertEqual(len(card), 1)
+        self.assertTrue(card[0]["body"].startswith(REVERT_CARD))
+        self.assertIn("Auto-merge is enabled", card[0]["body"])
+
+
+    def test_354_conductor_merges_only_a_tested_exact_rollback(self) -> None:
+        """Inputs: A rollback tree matching or differing from the original parent.
+        Outputs: Only the exact tested rollback is merged.
+        Errors: Assertions on a policy regression.
+        """
+        from unittest.mock import Mock
+        from apccs2_conductor import merge_tested_revert
+
+        github = Mock()
+        revert = {"number": 18, "head": {"sha": "revert-sha"},
+                  "mergeable": True, "mergeable_state": "clean"}
+        self.recovery_fixture()
+        rollback = {"parents": [{"sha": "example-merge"}], "tree": {"sha": "before-tree"}}
+        rows = {
+            ("GET", "commits/main"): {"sha": "example-merge"},
+            ("GET", "contents/STOP?ref=main"): None,
+            ("GET", "git/commits/example-merge"): {"parents": [{"sha": "before-merge"}]},
+            ("GET", "git/commits/before-merge"): {"tree": {"sha": "before-tree"}},
+            ("GET", "git/commits/revert-sha"): rollback,
+            ("PUT", "pulls/18/merge"): {"merged": True, "sha": "restored"},
+            ("POST", "actions/workflows/apccs-tests.yml/dispatches"): None,
+        }
+        github.pages.return_value = []
+        github.request.side_effect = lambda method, path, *args, **kwargs: rows[method, path]
+        self.assertIn("merged the tested revert", merge_tested_revert(github, revert, self.pull))
+        github.request.assert_any_call("PUT", "pulls/18/merge",
+                                       {"sha": "revert-sha", "merge_method": "squash"})
+        github.request.reset_mock()
+        rollback["tree"]["sha"] = "different-tree"
+        self.assertIn("differs", merge_tested_revert(github, revert, self.pull))
+        self.assertTrue(all(call.args[0] == "GET" for call in github.request.call_args_list))
+
+
 if __name__ == "__main__":
     unittest.main()
