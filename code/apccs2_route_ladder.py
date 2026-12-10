@@ -395,3 +395,95 @@ def route_job(conn: sqlite3.Connection, job: dict, ladder: dict, budget_settings
     return {"mode": "ROUTER_ON", "proposal": proposal,
             "chosen": {"route": proposal["proposed"], "model": proposal["model"]},
             "line": "Chosen: " + proposal["proposed"] + " (" + proposal["rung"] + ")."}
+
+
+def route_measured_job(conn: sqlite3.Connection, job: dict, ladder: dict, budget_settings: dict,
+                       router_settings: dict, at: str, *, profiles: list[dict], task_kind: str,
+                       stack: str, floor: float = 0.8, failed: tuple[tuple[str, str], ...] = ()) -> dict:
+    """Propose a measured route using the existing B2 eligibility and watch-only rules.
+
+    Supply failed route/model pairs in attempt order. Escalation only considers
+    entries past the last failed tier in the same task's cost ordering.
+
+    Inputs: B2 job inputs, route profiles, task category and prior failed tiers.
+    Outputs: Measured proposal and chosen tier when enabled.
+    Errors: Invalid settings, attempt history or database operations raise.
+    """
+    from apccs2_capability import playbook
+
+    if isinstance(floor, bool) or not isinstance(floor, (int, float)) or not 0 <= floor <= 1:
+        raise _fail("RL_BAD_FLOOR", "floor must be between 0 and 1")
+    if any(not isinstance(value, str) or not value.strip() for value in (task_kind, stack)):
+        raise _fail("RL_BAD_TASK", "task kind and stack are required")
+    _check_db(conn)
+    _check_time(at, "RL_BAD_TIME")
+    if not isinstance(router_settings, dict) or set(router_settings) - {"router_choice"}:
+        raise _fail("RL_BAD_SETTINGS", "router_settings may hold only router_choice")
+    choice = router_settings.get("router_choice", "OFF")
+    if choice not in ("OFF", "ON"):
+        raise _fail("RL_BAD_SETTINGS", "router_choice must be OFF or ON")
+    rating = rate_job(job)
+    routes = _checked_ladder(ladder)
+    indexed = {(profile["route"], profile["model"]): profile for profile in profiles}
+    candidates = []
+    for route in routes:
+        if route["paid"]:
+            continue
+        for model in route["models"]:
+            key = (route["route"], model)
+            profile = indexed.get(key)
+            if profile is None:
+                continue
+            score = next((row for row in profile["scores"]
+                          if row["task_kind"] == task_kind and row["stack"] == stack), None)
+            if score is not None and score["success_rate"] is not None and score["success_rate"] >= floor:
+                candidates.append((key, {**route, "models": [model]}, profile, score))
+    if candidates and all(item[3]["cost"] is not None for item in candidates):
+        candidates.sort(key=lambda item: item[3]["cost"])
+    ordered = [item[0] for item in candidates]
+    if any(key not in ordered for key in failed):
+        raise _fail("RL_BAD_ATTEMPTS", "failed tiers must belong to the same task's measured ladder")
+    positions = [ordered.index(key) for key in failed]
+    if positions != sorted(set(positions)):
+        raise _fail("RL_BAD_ATTEMPTS", "failed tiers must be in escalation order without repeats")
+    status = budget.read_budget_status(conn, budget_settings, at)
+    selected = None
+    skipped = []
+    start = positions[-1] + 1 if positions else 0
+    for key, route, profile, score in candidates[start:]:
+        left = {row["model"]: row for row in status["routes"] if row["route"] == key[0]}
+        reason = _skip_reason(route, rating, left)
+        if reason is None and profile["context_limit"] is not None:
+            if rating["total_tokens"] > profile["context_limit"]:
+                reason = "measured context limit"
+        if reason is None:
+            selected = {"route": key[0], "model": key[1], "rung": route["rung"],
+                        "playbook": playbook(profile, task_kind, stack), "score": score}
+            break
+        skipped.append({"route": key[0], "model": key[1], "reason": reason})
+    for statement in TABLES_SQL:
+        conn.execute(statement)
+    proposed, model = (selected["route"], selected["model"]) if selected else (None, None)
+    cursor = conn.execute("INSERT INTO rl_proposals(job_id, proposed, model, skipped_json, flags_json, at) "
+                          "VALUES (?, ?, ?, ?, ?, ?)",
+                          (rating["job_id"], proposed, model, _canonical(skipped), "[]", at))
+    conn.commit()
+    return {"mode": "ROUTER_ON" if choice == "ON" else "WATCH_ONLY",
+            "proposal_id": cursor.lastrowid, "proposal": selected, "skipped": skipped,
+            "chosen": selected if choice == "ON" else None}
+
+
+_route_job_without_measurements = route_job
+
+
+def route_job(conn: sqlite3.Connection, job: dict, ladder: dict, budget_settings: dict,
+              router_settings: dict, at: str, *, measurement: dict | None = None) -> dict:
+    """Route through B2 with optional task, stack, profiles and failed-tier history.
+
+    Inputs: Standard B2 job and optional measured routing inputs.
+    Outputs: Watch-only proposal or chosen route.
+    Errors: Invalid input or database operations raise.
+    """
+    if measurement is None:
+        return _route_job_without_measurements(conn, job, ladder, budget_settings, router_settings, at)
+    return route_measured_job(conn, job, ladder, budget_settings, router_settings, at, **measurement)

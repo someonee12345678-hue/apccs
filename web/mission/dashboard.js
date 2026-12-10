@@ -1026,3 +1026,295 @@ if (location.hash === "#conductor") {
 window.setInterval(() => {
   if (!document.hidden) refreshConductor();
 }, REFRESH_MS);
+
+{
+  const projectPanel = document.createElement("section");
+  const projectHeading = document.createElement("h2");
+  projectHeading.textContent = "Projects";
+  projectPanel.append(projectHeading);
+  const projectForm = document.createElement("form");
+  const projectLabel = document.createElement("label");
+  projectLabel.textContent = "What do you want to make?";
+  const projectInput = document.createElement("input");
+  projectInput.name = "project-idea";
+  projectInput.required = true;
+  projectInput.maxLength = 2000;
+  projectLabel.append(" ", projectInput);
+  const projectSend = document.createElement("button");
+  projectSend.textContent = "Send";
+  const projectDemoLabel = document.createElement("label");
+  const projectDemo = document.createElement("input");
+  projectDemo.type = "checkbox";
+  projectDemo.checked = new URLSearchParams(location.search).get("demo") === "1" ||
+    location.pathname.endsWith("/demo.html");
+  projectDemoLabel.append(projectDemo, " Try a demo");
+  projectForm.append(projectLabel, " ", projectSend);
+  const projectReply = document.createElement("p");
+  projectReply.role = "status";
+  const projectChoices = document.createElement("div");
+  const projectList = document.createElement("ul");
+  projectPanel.append(projectDemoLabel, projectForm, projectReply, projectChoices, projectList);
+  document.querySelector("header")?.after(projectPanel);
+  let projectSession;
+
+  function projectButton(text, action) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = text;
+    button.addEventListener("click", action);
+    return button;
+  }
+
+  async function loadProjects() {
+    projectList.replaceChildren();
+    if (projectDemo.checked) return;
+    try {
+      const response = await fetch("/api/mission/projects", { cache: "no-store" });
+      if (!response.ok) return;
+      const data = await response.json();
+      if (projectDemo.checked) return;
+      for (const project of data.projects) {
+        const row = document.createElement("li");
+        const bar = document.createElement("progress");
+        bar.max = project.milestones.length;
+        bar.value = project.completed;
+        bar.setAttribute("aria-label", project.name + " progress");
+        row.append(project.name + " ", bar, " " + project.completed + "/" + bar.max + " · " + project.status);
+        if (project.owner_card) {
+          const card = document.createElement("p");
+          card.textContent = project.owner_card.title + " · " + project.owner_card.status;
+          row.append(card, projectButton("Approve", () => projectRequest({ action: "approve", slug: project.slug })),
+            projectButton("Pause", () => projectRequest({ action: "pause", slug: project.slug })));
+        }
+        projectList.append(row);
+      }
+    } catch {
+      projectReply.textContent = "Open Mission Control on your device to see saved projects.";
+    }
+  }
+
+  async function projectRequest(body) {
+    if (projectSend.disabled) return;
+    projectSend.disabled = true;
+    const demo = projectDemo.checked;
+    try {
+      if (!projectSession) {
+        const session = await fetch("/api/mission/session", { cache: "no-store" });
+        if (!session.ok) throw new Error("Open Mission Control on your device to try project intake.");
+        projectSession = (await session.json()).token;
+      }
+      const response = await fetch("/api/mission/projects", {
+        method: "POST", headers: { "Content-Type": "application/json", "X-Mission-Session": projectSession },
+        body: JSON.stringify({ ...body, demo }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || "Project intake is unavailable.");
+      if (demo !== projectDemo.checked) return;
+      projectChoices.replaceChildren();
+      projectReply.textContent = data.question || data.goal || "";
+      if (data.kind === "confirm" || data.kind === "resume") {
+        projectChoices.append(projectButton("Yes", () => projectRequest({ action: data.kind })),
+          projectButton("No", () => projectRequest({ action: "cancel" })));
+      } else if (data.kind === "interview") {
+        const selects = data.questions.map(question => {
+          const label = document.createElement("label");
+          const select = document.createElement("select");
+          question.choices.forEach(choice => select.add(new Option(choice, choice, choice === question.default)));
+          label.append(question.question + " ", select);
+          projectChoices.append(label);
+          return [question.id, select];
+        });
+        projectChoices.append(projectButton(demo ? "Preview project" : "Start " + data.name, () => projectRequest({
+          action: "finish", answers: Object.fromEntries(selects.map(([id, select]) => [id, select.value])),
+        })), projectButton("Cancel", () => projectRequest({ action: "cancel" })));
+      } else if (data.kind === "project") {
+        projectReply.textContent = demo ? "Demo project: " + data.project.name + " · " + data.project.milestones.join(" → ") :
+          data.project.name + " · " + data.project.status;
+        await loadProjects();
+      } else {
+        projectReply.textContent = "We can keep chatting. Tell me what you want to make whenever you're ready.";
+      }
+    } catch (error) {
+      projectReply.textContent = error.message;
+    } finally {
+      projectSend.disabled = false;
+    }
+  }
+
+  projectForm.addEventListener("submit", event => {
+    event.preventDefault();
+    const message = projectInput.value;
+    projectInput.value = "";
+    projectRequest({ action: "message", message });
+  });
+  projectDemo.addEventListener("change", () => {
+    projectReply.textContent = projectDemo.checked ? "Try “Make a game called Moon Garden.”" : "";
+    projectChoices.replaceChildren();
+    loadProjects();
+  });
+  loadProjects();
+}
+
+{
+  const updates = document.createElement("section");
+  const heading = document.createElement("h2");
+  heading.textContent = "Kid project updates";
+  const status = document.createElement("p");
+  status.role = "status";
+  const cards = document.createElement("div");
+  updates.append(heading, status, cards);
+  document.querySelector("header")?.after(updates);
+  let refreshing = false;
+
+  async function request(path, body) {
+    const options = { cache: "no-store" };
+    if (body !== undefined) {
+      const response = await fetch("/api/mission/session", options);
+      if (!response.ok) throw new Error("Mission Control session unavailable.");
+      const session = await response.json();
+      Object.assign(options, { method: "POST", body, headers: { "X-Mission-Session": session.token } });
+    }
+    const response = await fetch(path, options);
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || "Project updates are unavailable.");
+    return data;
+  }
+
+  function text(parent, tag, value) {
+    const element = document.createElement(tag);
+    element.textContent = value;
+    parent.append(element);
+    return element;
+  }
+
+  function uploader(row, path) {
+    const label = text(row, "label", "Share a screenshot or GIF ");
+    const input = document.createElement("input");
+    input.type = "file";
+    input.accept = "image/png,image/gif";
+    label.append(input);
+    input.addEventListener("change", () => {
+      const file = input.files[0];
+      if (!file) return;
+      if (file.size > 5000000) {
+        status.textContent = "Choose a picture under 5 MB.";
+        return;
+      }
+      const reader = new FileReader();
+      reader.addEventListener("error", () => { status.textContent = "The picture could not be read."; });
+      reader.addEventListener("load", async () => {
+        try {
+          await request(path, reader.result.split(",")[1]);
+          await refresh();
+          status.textContent = "Picture saved.";
+        } catch (error) {
+          status.textContent = error.message;
+        }
+      });
+      reader.readAsDataURL(file);
+    });
+  }
+
+  async function refresh() {
+    if (refreshing || document.hidden) return;
+    refreshing = true;
+    try {
+      const [data, budget] = await Promise.all([
+        request("/api/mission/projects"), request("/api/mission/kid-budget"),
+      ]);
+      updates.hidden = false;
+      status.textContent = budget.message || "";
+      cards.replaceChildren();
+      text(cards, "p", `${budget.used.toLocaleString()} of ${budget.limit.toLocaleString()} monthly tokens used`);
+      if (!budget.paused) {
+        const daily = `${budget.today_used.toLocaleString()} of today’s ${budget.soft_daily_share.toLocaleString()} suggested tokens used`;
+        text(cards, "p", budget.above_daily_share ? daily + ". There is still building power this month." : daily);
+      }
+      if (budget.owner_card) {
+        text(cards, "p", budget.owner_card.title);
+        if (budget.owner_card.add_more) {
+          const add = text(cards, "button", `Add ${budget.owner_card.add_more.toLocaleString()} tokens`);
+          add.addEventListener("click", async () => {
+            add.disabled = true;
+            try {
+              await request("/api/mission/kid-budget", "");
+              await refresh();
+            } catch (error) {
+              status.textContent = error.message;
+              add.disabled = false;
+            }
+          });
+        }
+      }
+      if (budget.daily_summary?.length) {
+        const summary = document.createElement("article");
+        text(summary, "h3", "Today’s summary");
+        for (const card of budget.daily_summary) {
+          text(summary, "p", `${card.project} · ${card.percent_done}% done · ${card.changes}`);
+          if (card.problem) text(summary, "p", `${card.problem} → ${card.response}`);
+        }
+        cards.append(summary);
+      }
+      for (const project of data.projects.filter(item => item.profile === "kid")) {
+        const row = document.createElement("article");
+        text(row, "h3", project.name);
+        const path = "/api/mission/project-picture/" + encodeURIComponent(project.slug);
+        if (data.profile === "kid" && ["game", "roblox"].includes(project.stack)) uploader(row, path);
+        if (data.profile === "owner") {
+          for (const card of (project.updates || []).slice().reverse()) {
+            text(row, "p", `${card.changes} · ${card.percent_done}% done · ${card.monthly_tokens_used.toLocaleString()} tokens this month`);
+            if (card.problem) text(row, "p", `${card.problem} → ${card.response}`);
+          }
+          const image = document.createElement("img");
+          image.alt = project.name + " progress picture";
+          image.width = 480;
+          image.loading = "lazy";
+          image.addEventListener("error", () => { image.hidden = true; });
+          image.src = path;
+          row.append(image);
+        }
+        cards.append(row);
+      }
+    } catch {
+      updates.hidden = true;
+    } finally {
+      refreshing = false;
+    }
+  }
+
+  refresh();
+  window.setInterval(refresh, REFRESH_MS);
+}
+
+if (demo) {
+  const tiers = [
+    ["Local Qwen · phone", "Free", "8,192 tokens", [["Fix · shell", "90%"], ["Build · Python", "70%"]],
+      [["Large diffs time out", "Split the diff and run the focused tests after each part."]]],
+    ["Local Qwen · laptop", "Free", "32,768 tokens", [["Fix · Python", "92%"]],
+      [["Offline dependency resolution fails", "Provide the dependency cache before the task."]]],
+    ["OpenCode · free model", "Free", "32,768 tokens", [["Build · Node", "84%"]],
+      [["Long jobs hit rate limits", "Send one milestone with focused checks."]]],
+    ["OmniRoute · free provider", "Free", "64,000 tokens", [["Fix · web", "88%"]],
+      [["Provider changes can narrow context", "Confirm the provider limit before sending files."]]],
+    ["Codex CI", "Subscription", "128,000 tokens", [["Build · Python", "95%"]],
+      [["Network blocked in sandbox", "Supply cached dependencies before running acceptance."]]],
+    ["Muse", "Free", "Unknown", [["Review · Markdown", "89%"]],
+      [["Missing test logs prevent verification", "Attach the full acceptance summary."]]],
+  ];
+  const link = element(document.querySelector("header"), "a", "Tiers");
+  link.href = "#tiers";
+  const view = element(document.body, "section", "", "lane");
+  view.id = "tiers";
+  view.setAttribute("aria-labelledby", "tiers-title");
+  element(view, "h2", "Tiers").id = "tiers-title";
+  element(view, "p", "Demo data · illustrative rates, costs and limits", "notice");
+  for (const [name, cost, limit, scores, failures] of tiers) {
+    const card = element(view, "article", "", "lane");
+    element(card, "h3", name);
+    element(card, "p", `Cost ${cost} · Context ${limit}`);
+    const results = element(card, "ul");
+    for (const [task, rate] of scores) element(results, "li", `${task} · ${rate}`);
+    const problems = element(card, "ul");
+    for (const [problem, mitigation] of failures) element(problems, "li", `${problem} → ${mitigation}`);
+  }
+}

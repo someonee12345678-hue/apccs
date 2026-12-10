@@ -1,0 +1,7 @@
+{
+  "profiles": {
+    "kid": {
+      "monthly_tokens": 200000000
+    }
+  }
+}
