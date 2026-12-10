@@ -1030,3 +1030,102 @@ def start_mission_dashboard() -> None:
     finally:
         stopped.set()
         used.set()
+
+
+# Control panel batch 3 reuses the dashboard's static file handling.
+import sys
+from urllib.parse import urlsplit
+
+
+def _prior_art_cards(output: str) -> list[dict]:
+    """Inputs: CLI JSON text. Outputs: linked cards. Errors: invalid JSON or result envelope."""
+    payload = json.loads(output)
+    rows = payload.get("results") if isinstance(payload, dict) else payload
+    if not isinstance(rows, list):
+        raise ValueError("Expected prior-art results")
+    cards = []
+    for row in rows[:50]:
+        if not isinstance(row, dict):
+            continue
+        url = row.get("url") or row.get("html_url") or row.get("link")
+        if not isinstance(url, str) or len(url) > 2048:
+            continue
+        try:
+            parsed = urlsplit(url)
+            if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username is not None:
+                continue
+        except ValueError:
+            continue
+        title = row.get("title") or row.get("name")
+        description = row.get("description") or row.get("summary")
+        cards.append({
+            "title": title[:300] if isinstance(title, str) else parsed.hostname,
+            "url": url,
+            "description": description[:1500] if isinstance(description, str) else "",
+        })
+    return cards
+
+
+def _answer_prior_art(request: dict) -> tuple[int, dict]:
+    """Inputs: HTTP request record. Outputs: status and JSON body. Errors: returned as HTTP failures."""
+    raw_headers = request.get("headers")
+    headers = {str(key).casefold(): value for key, value in raw_headers.items()} if isinstance(raw_headers, dict) else {}
+    host = headers.get("host", "")
+    if (request.get("client_ip") != "127.0.0.1" or not isinstance(host, str)
+            or not re.fullmatch(r"(?:localhost|127\.0\.0\.1)(?::[0-9]+)?", host, re.I)
+            or headers.get("origin", f"http://{host}") != f"http://{host}"):
+        return 403, {"reason": "Loopback requests only"}
+    if request.get("method") != "POST":
+        return 405, {"reason": "Use POST"}
+    content_type = headers.get("content-type")
+    if not isinstance(content_type, str) or content_type.split(";", 1)[0].strip().lower() != "application/json":
+        return 415, {"reason": "Send JSON"}
+    try:
+        body = json.loads(request.get("body", ""))
+        query = body.get("text") if isinstance(body, dict) else None
+        if (not isinstance(query, str) or not 1 <= len(query.strip()) <= 1000
+                or "\0" in query or query.strip().startswith("-")):
+            raise ValueError
+    except (TypeError, ValueError):
+        return 400, {"reason": "Enter 1 to 1000 characters describing the idea."}
+
+    tool = Path.home() / "repos" / "Opencode-" / "tools" / "prior_art" / "check.py"
+    if not tool.is_file():
+        return 503, {"reason": "tool not installed yet"}
+    try:
+        completed = subprocess.run(
+            [sys.executable, str(tool), query.strip(), "--json"],
+            cwd=tool.parents[2], capture_output=True, text=True,
+            encoding="utf-8", timeout=30, check=True,
+        )
+        return 200, {"results": _prior_art_cards(completed.stdout)}
+    except subprocess.TimeoutExpired:
+        return 504, {"reason": "Prior-art search timed out."}
+    except (OSError, ValueError, subprocess.CalledProcessError):
+        return 502, {"reason": "Prior-art tool did not return results."}
+
+_PRIOR_ART_ASSETS = {
+    "prior-art.html": CONTENT_TYPES["index.html"],
+    "prior-art.js": CONTENT_TYPES["app.js"],
+    "prior-art.css": CONTENT_TYPES["style.css"],
+}
+DASHBOARD_ASSETS.update(_PRIOR_ART_ASSETS)
+_PRIOR_ART_PREVIOUS_REQUEST = handle_mission_request
+
+
+def handle_mission_request(config: dict, request_dict: dict, now: datetime | None = None) -> dict:
+    """Inputs: config and request. Outputs: HTTP response. Errors: returned as HTTP failures."""
+    path = request_dict.get("path") if isinstance(request_dict, dict) else None
+    if path == "/api/mission/prior-art":
+        status, body = _answer_prior_art(request_dict)
+        headers = {"Cache-Control": "no-store"}
+        if status == 405:
+            headers["Allow"] = "POST"
+        return _response(status, body, extra=headers)
+    if isinstance(path, str) and path.removeprefix("/") in _PRIOR_ART_ASSETS:
+        problem = _config_problem(config)
+        if problem:
+            return _blocked(500, problem)
+        assets = Path(config["repo_root"]) / "web" / "mission-prior-art"
+        config = dict(config, web_dir=assets)
+    return _PRIOR_ART_PREVIOUS_REQUEST(config, request_dict, now)

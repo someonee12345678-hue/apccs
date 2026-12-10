@@ -53,3 +53,10 @@ self.addEventListener("fetch", event => {
     return saved || fetch(event.request);
   }));
 });
+
+// Refresh dashboard entry pages so installed copies also expose the prior-art screen.
+for (const page of ["./", "index.html", "demo.html"]) {
+  APP_FILES[APP_FILES.indexOf(page)] =
+    new Request(new URL(page, self.location.href), { cache: "reload" });
+}
+APP_FILES.push("prior-art.html", "prior-art.js", "prior-art.css");
