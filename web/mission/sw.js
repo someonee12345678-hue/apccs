@@ -1,53 +1,55 @@
-/* Mission control service worker. It keeps the six app files and the last snapshot, so the page
-   still opens offline and shows the last snapshot marked offline. */
+/* Keep the application and its last usable response available offline. */
 "use strict";
 
-var CACHE_NAME = "mission-control-v1";
-var SNAPSHOT_URL = "/api/mission/snapshot";
-var APP_FILES = ["index.html", "app.js", "style.css", "manifest.webmanifest", "sw.js", "icon.svg"];
+const CACHE_NAME = "mission-control-v2";
+const SNAPSHOT_URL = "/api/mission/snapshot";
+const DASHBOARD_URL = "/api/mission/dashboard";
+const APP_FILES = ["./", "index.html", "app.js", "style.css", "manifest.webmanifest", "sw.js",
+  "icon.svg", "dashboard.js", "demo.html"];
 
-self.addEventListener("install", function (event) {
-  event.waitUntil(caches.open(CACHE_NAME).then(function (cache) {
-    return cache.addAll(APP_FILES);
-  }));
+self.addEventListener("install", event => {
+  event.waitUntil(caches.open(CACHE_NAME).then(cache => cache.addAll(APP_FILES))
+    .then(() => self.skipWaiting()));
 });
 
-self.addEventListener("activate", function (event) {
+self.addEventListener("activate", event => {
   event.waitUntil(self.clients.claim());
 });
 
-function offlineCopy(response) {
-  var headers = new Headers(response.headers);
+async function offlineCopy(response) {
+  const headers = new Headers(response.headers);
   headers.set("X-Mission-Offline", "1");
-  return response.blob().then(function (body) {
-    return new Response(body, { status: 200, headers: headers });
-  });
+  return new Response(await response.blob(), { status: 200, headers });
 }
 
-self.addEventListener("fetch", function (event) {
-  var url = new URL(event.request.url);
-  if (event.request.method !== "GET" || url.origin !== self.location.origin) {
+async function networkData(request, key) {
+  const cache = await caches.open(CACHE_NAME);
+  try {
+    const response = await fetch(request);
+    if (!response.ok) return response;
+    const copy = response.clone();
+    try {
+      const body = await copy.clone().json();
+      if (key === SNAPSHOT_URL || body.as_of) await cache.put(key, copy);
+    } catch {
+      // Keep the previously saved response if validation or cache storage fails.
+    }
+    return response;
+  } catch {
+    const saved = await cache.match(key);
+    return saved ? offlineCopy(saved) : Response.error();
+  }
+}
+
+self.addEventListener("fetch", event => {
+  const url = new URL(event.request.url);
+  if (event.request.method !== "GET" || url.origin !== self.location.origin) return;
+  if (url.pathname === DASHBOARD_URL || url.pathname === SNAPSHOT_URL) {
+    event.respondWith(networkData(event.request, url.pathname));
     return;
   }
-  if (url.pathname === SNAPSHOT_URL) {
-    event.respondWith(
-      fetch(event.request)
-        .then(function (response) {
-          var copy = response.clone();
-          caches.open(CACHE_NAME).then(function (cache) {
-            cache.put(SNAPSHOT_URL, copy);
-          });
-          return response;
-        })
-        .catch(function () {
-          return caches.match(SNAPSHOT_URL).then(function (saved) {
-            return saved ? offlineCopy(saved) : Response.error();
-          });
-        })
-    );
-    return;
-  }
-  event.respondWith(caches.match(event.request).then(function (saved) {
+  event.respondWith(caches.open(CACHE_NAME).then(async cache => {
+    const saved = await cache.match(event.request, { ignoreSearch: event.request.mode === "navigate" });
     return saved || fetch(event.request);
   }));
 });

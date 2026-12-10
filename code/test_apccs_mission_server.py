@@ -352,5 +352,156 @@ class ApccsBatchMCA3Tests(unittest.TestCase):
         self.assertEqual(check_phone_script(commented)["status"], "PASS")
 
 
+class MissionDashboardTests(unittest.TestCase):
+    print("Canary check: MISSION = DASHBOARD -> lanes")
+
+    def test_mission_v2_dashboard_and_refresh_serve_every_lane(self) -> None:
+        """Inputs: GitHub fixtures. Outputs: rows and refresh assertions. Errors: assertions."""
+        from datetime import timedelta
+        from unittest.mock import Mock
+        from apccs_mission_server import Dashboard
+
+        stamp = "2026-11-08T17:00:00Z"
+
+        def item(number: int, title: str, **fields: object) -> dict:
+            """Inputs: Issue or pull fields. Outputs: a fixture row. Errors: none."""
+            return {"number": number, "title": title, "created_at": stamp, "updated_at": stamp,
+                    "state": "open", **fields}
+
+        class FixtureGitHub:
+            mode = "cli"
+
+            def clean(self, value: str) -> str:
+                """Inputs: Fixture JSON. Outputs: the same text. Errors: none."""
+                return value
+
+            def get(self, endpoint: str) -> dict | list:
+                """Inputs: Fixture endpoint. Outputs: data or a source error. Errors: simulated access failures."""
+                _, _, _, repo, *rest = endpoint.split("/")
+                resource = "/".join(rest).split("?")[0]
+                if resource == "pulls":
+                    return [item(1, "Review " + repo, draft=False, head={"sha": "a" * 40}),
+                            item(2, "Draft example", draft=True, head={}),
+                            {**item(3, "Prior merge", head={}), "state": "closed", "merged_at": stamp}]
+                if resource.endswith("check-runs"):
+                    return {"check_runs": [{"conclusion": "failure" if repo == "uclrcde" else "success"}]}
+                if resource.endswith("statuses"):
+                    return []
+                if resource == "actions/workflows/codex-ci.yml/runs":
+                    return {"workflow_runs": [{"id": n, "run_number": n, "name": "Sample run",
+                                               "conclusion": "failure", "created_at": stamp}
+                                              for n in range(10, 5, -1)]}
+                if resource == "issues/116":
+                    return item(116, "Folder Agent report", body=json.dumps({
+                        "app_version": "0.1-demo", "provider": "local", "model_pick": "test-model",
+                        "model_label": "Test model", "events": ["start", "connect", "run", "done"]}))
+                if resource == "issues/9/comments":
+                    return [{"body": "Bridge checkout updated: example A → B\nSecond line"}]
+                if resource.endswith("/comments"):
+                    return [{"body": "Result: Qwen4 sample\nSecond line"}]
+                if repo == "apccs":
+                    return [item(4, "Sample builder", labels=[{"name": "codex-taken"}])]
+                if repo == "Opencode-":
+                    return [item(5, "Sample research", labels=[{"name": "oc-queue"}]),
+                            item(6, "Laptop Qwen4 bench sample", body="Sample result")]
+                return [item(7, "Qwen4 phone bench", body="Waiting on the Owner", comments=1),
+                        {**item(9, "Refresh bridge checkout", comments=1), "state": "closed"}]
+
+        with _made_up_config() as (config, _):
+            factory = Mock(side_effect=FixtureGitHub)
+            config["dashboard"] = Dashboard(config["github_cache_path"], factory)
+            response = handle_mission_request(config, _get("/api/mission/dashboard"), NOW)
+            self.assertEqual(response["http_status"], 200)
+            data = response["body"]
+            lanes = data["lanes"]
+            self.assertTrue(all(lanes.values()))
+            self.assertEqual(len(lanes["waiting"]), 6)
+            self.assertEqual({row["repo"] for row in lanes["waiting"]},
+                             {"apccs", "uclrcde", "Opencode-", "deepseek-phone-bridge", "workflows"})
+            self.assertIn("Checks failed", [row["state"] for row in lanes["waiting"]])
+            self.assertEqual(len([row for row in lanes["builder"] if row["state"] == "failure"]), 5)
+            self.assertIn("Taken", [row["state"] for row in lanes["builder"]])
+            self.assertEqual(lanes["phone"][0]["details"], ["Result: Qwen4 sample"])
+            self.assertEqual(lanes["phone"][0]["state"], "Waiting for you")
+            self.assertEqual(lanes["phone"][1]["details"], ["Bridge checkout updated: example A → B"])
+            self.assertEqual(lanes["folder"][0]["details"][-3:], ["connect", "run", "done"])
+            self.assertEqual(lanes["folder"][0]["details"][2:4],
+                             ["model_pick · test-model", "model_label · Test model"])
+            self.assertEqual(len(lanes["models"]), 2)
+
+            path = "/api/mission/dashboard"
+            handle_mission_request(config, _get(path), NOW + timedelta(minutes=4))
+            self.assertEqual(factory.call_count, 1)
+            handle_mission_request(config, _get(path + "?refresh=1"), NOW + timedelta(minutes=4))
+            handle_mission_request(config, _get(path), NOW + timedelta(minutes=9))
+            self.assertEqual(factory.call_count, 3)
+            self.assertEqual(handle_mission_request(config, _get(path, "POST"), NOW)["http_status"], 405)
+            foreign = dict(_get(path), headers={"Host": "example.invalid"})
+            self.assertEqual(handle_mission_request(config, foreign, NOW)["http_status"], 403)
+
+    def test_mission_v2_uses_stale_cache_and_names_repositories_that_need_sign_in(self) -> None:
+        """Inputs: Public and offline replies. Outputs: cache assertions. Errors: assertions."""
+        from datetime import timedelta
+        from apccs_mission_server import Dashboard, GitHubAccessDenied, GitHubUnavailable
+
+        class PublicGitHub:
+            mode = "public"
+            offline = False
+
+            def clean(self, value: str) -> str:
+                """Inputs: Fixture JSON. Outputs: the same text. Errors: none."""
+                return value
+
+            def get(self, endpoint: str) -> dict | list:
+                """Inputs: Fixture endpoint. Outputs: data or a source error. Errors: simulated access failures."""
+                if self.offline:
+                    raise GitHubUnavailable
+                if "/deepseek-phone-bridge/" in endpoint:
+                    raise GitHubAccessDenied
+                if "/runs?" in endpoint:
+                    return {"workflow_runs": []}
+                return []
+
+        with _made_up_config() as (config, _):
+            example = PublicGitHub()
+            client = Dashboard(config["github_cache_path"], lambda: example)
+            first = client.get(NOW)
+            self.assertEqual(first["access"], "public")
+            self.assertEqual(first["sources"]["deepseek-phone-bridge"]["status"], "sign-in required")
+            self.assertEqual(first["sources"]["apccs"]["status"], "live")
+            self.assertEqual(first["as_of"], NOW.isoformat())
+            example.offline = True
+            restarted = Dashboard(config["github_cache_path"], lambda: example)
+            stale = restarted.get(NOW + timedelta(minutes=10))
+            self.assertEqual(stale["as_of"], first["as_of"])
+            self.assertEqual(stale["sources"]["apccs"]["status"], "offline")
+            self.assertEqual(stale["lanes"], first["lanes"])
+
+    def test_mission_v2_github_cli_precedes_environment_token(self) -> None:
+        """Inputs: Mock CLI and token. Outputs: source and environment assertions. Errors: assertions."""
+        from subprocess import CompletedProcess
+        from unittest.mock import patch
+        from apccs_mission_server import GitHub
+
+        with patch.dict(os.environ, {"APCCS_GITHUB_READ_TOKEN": "fixture", "GH_DEBUG": "api"}, clear=True):
+            with patch("apccs_mission_server.subprocess.run") as run:
+                run.return_value = CompletedProcess([], 0, '{"login":"sample-bot"}', "")
+                github = GitHub()
+                self.assertEqual(github.mode, "cli")
+                self.assertEqual(run.call_args.args[0], ["gh", "api", "--hostname", "github.com", "/user"])
+                self.assertNotIn("APCCS_GITHUB_READ_TOKEN", run.call_args.kwargs["env"])
+                self.assertNotIn("GH_DEBUG", run.call_args.kwargs["env"])
+                run.return_value = CompletedProcess([], 1, "", "HTTP 401")
+                self.assertEqual(GitHub().mode, "token")
+
+    def test_mission_v2_serves_demo_without_reading_github(self) -> None:
+        """Inputs: Demo GETs. Outputs: asset and method assertions. Errors: assertions."""
+        with _made_up_config() as (config, _):
+            for path in ("/demo.html", "/?demo=1", "/dashboard.js"):
+                self.assertEqual(handle_mission_request(config, _get(path), NOW)["http_status"], 200)
+            self.assertEqual(handle_mission_request(config, _get("/demo.html", "POST"), NOW)["http_status"], 405)
+            self.assertEqual(handle_mission_request(config, _get("xdemo.html"), NOW)["http_status"], 400)
+
+
 if __name__ == "__main__":
     unittest.main()

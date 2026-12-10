@@ -56,3 +56,29 @@ The Drive zip remains the full recovery copy up to instruction 140. It also hold
 ## Keep this repository private
 
 One frozen test uses the owner's real name as sample text for the name-hiding check. That is fine while the repository is private, but it would be public if the repository were made public.
+
+## Mission Control v2 on Android
+
+In Termux, from the APCCS checkout, run `sh scripts/termux_start_mission.sh`.
+Keep Termux running and open [Mission Control](http://127.0.0.1:8765/) in Chrome.
+Open Chrome's three-dot menu and tap **Add to Home screen**. Use the new icon to
+reopen the dashboard. If your existing `~/.apccs_mission.json` sets a custom port,
+use that port in Chrome.
+
+The server uses your phone's signed-in GitHub CLI first. It can also read
+`APCCS_GITHUB_READ_TOKEN` from the environment. With neither available, the
+dashboard loads public repositories and names sources that need sign-in.
+After the first live view, the server refreshes every five minutes while Termux
+is running. Tap **Refresh** to check immediately. Saved data lives beside the existing GitHub cache, or in
+`~/.cache/apccs/` when no settings file is present. The **As of** time is shown
+in Vancouver time and reflects the oldest available source. The screen marks
+offline and stale data.
+
+- Green means the lane moved in the last six hours.
+- Red means the lane's latest item reports an error or failed run.
+- Grey means the lane is idle or has no activity available.
+- Tap a box in **Flow** to jump to its lane. Tap a live item to open it on GitHub.
+
+Open [the static demo](web/mission/demo.html) in a browser to preview every
+lane with made-up data. It works from the checkout without the local server.
+The phone server also supports [demo mode](http://127.0.0.1:8765/?demo=1).

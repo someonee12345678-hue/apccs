@@ -198,7 +198,8 @@ class ApccsBatchMCA2Tests(unittest.TestCase):
     def test_mca205_01_real_web_folder_passes(self) -> None:
         """Inputs: the real web/mission folder. Outputs: PASS with no problems. Errors: assertions."""
         self.assertEqual(web_checker.WEB_FILES, SIX_FILES)
-        self.assertEqual(sorted(path.name for path in REAL_WEB_DIR.iterdir()), sorted(SIX_FILES))
+        self.assertEqual(sorted(path.name for path in REAL_WEB_DIR.iterdir()),
+                         sorted(SIX_FILES + ("dashboard.js", "demo.html")))
         self.assertEqual(check_mission_web_files(str(REAL_WEB_DIR)), {"status": "PASS", "problems": []})
 
     def test_mca205_02_missing_or_symlinked_file_fails(self) -> None:
@@ -219,6 +220,54 @@ class ApccsBatchMCA2Tests(unittest.TestCase):
             link = copy.parent / "link"
             link.symlink_to(REAL_WEB_DIR)
             self.assertEqual(check_mission_web_files(link)["status"], "FAIL")
+
+
+class MissionDashboardWebTests(unittest.TestCase):
+    print("Canary check: MISSION = DEMO -> phone")
+
+    def test_mission_v2_demo_and_live_page_share_a_local_renderer(self) -> None:
+        """Inputs: Both HTML files. Outputs: shared shell assertions. Errors: assertions."""
+        from html.parser import HTMLParser
+
+        class Page(HTMLParser):
+            def __init__(self, source):
+                super().__init__()
+                self.tags = []
+                self.feed(source)
+
+            def handle_starttag(self, tag: str, attributes: list) -> None:
+                """Inputs: Parsed HTML tag and attributes. Outputs: a saved tag. Errors: none."""
+                self.tags.append((tag, dict(attributes)))
+
+        demo_source = (REAL_WEB_DIR / "demo.html").read_text(encoding="utf-8")
+        live_source = (REAL_WEB_DIR / "index.html").read_text(encoding="utf-8")
+        demo_page, live_page = Page(demo_source), Page(live_source)
+        for page in (demo_page, live_page):
+            scripts = [attrs["src"] for tag, attrs in page.tags if tag == "script"]
+            self.assertEqual(scripts, ["dashboard.js"])
+            self.assertTrue(any(tag == "main" and attrs.get("id") == "dashboard"
+                                for tag, attrs in page.tags))
+            self.assertTrue(all(not attrs.get("href", "").startswith(("http:", "https:", "//"))
+                                for _, attrs in page.tags))
+        self.assertIn(("body", {"data-demo": "true"}), demo_page.tags)
+        self.assertIn("DEMO DATA", demo_source)
+        self.assertTrue(any(attrs.get("rel") == "manifest" for _, attrs in live_page.tags))
+
+    def test_mission_v2_demo_fixture_and_offline_assets(self) -> None:
+        """Inputs: JS fixture and worker. Outputs: lane and asset assertions. Errors: assertions."""
+        script = (REAL_WEB_DIR / "dashboard.js").read_text(encoding="utf-8")
+        worker = (REAL_WEB_DIR / "sw.js").read_text(encoding="utf-8")
+        fixture = script.split("function fixture() {", 1)[1].split("return { as_of", 1)[0]
+        for key in ("waiting", "builder", "research", "phone", "folder", "models", "owner", "architect", "pulls"):
+            self.assertRegex(fixture, rf"\b{key}: \[")
+        self.assertRegex(script, r'if \(demo\) \{[^}]+render\(fixture\(\)\);\s+\} else \{')
+        self.assertIn('timeZone: "America/Vancouver"', script)
+        self.assertIn('data.sources[repo]?.status === "sign-in required"', script)
+        self.assertIn('"X-Mission-Offline"', worker)
+        self.assertIn("saved ? offlineCopy(saved) : Response.error()", worker)
+        for asset in ("dashboard.js", "demo.html", "style.css"):
+            self.assertIn(f'"{asset}"', worker)
+        self.assertNotRegex(script, r"\.innerHTML\b|\bdocument\.write\b")
 
 
 if __name__ == "__main__":
