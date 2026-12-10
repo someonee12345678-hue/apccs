@@ -73,3 +73,8 @@ APP_FILES.push("prior-art.html", "prior-art.js", "prior-art.css",
 // Route Fix-it requests straight to the loopback server.
 APP_FILES[APP_FILES.indexOf("sw.js")] =
   new Request(new URL("sw.js", self.location.href), { cache: "reload" });
+
+// Keep Conductor status live, including after installing an updated dashboard.
+self.addEventListener("activate", event => {
+  event.waitUntil(caches.open(CACHE_NAME).then(cache => cache.delete("/api/mission/conductor")));
+});

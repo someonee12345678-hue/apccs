@@ -1995,3 +1995,61 @@ def run_mission_server(config: dict, host: str="127.0.0.1", port: int=DEFAULT_PO
         return _FIXIT_RUN(dict(config, fixit=monitor), host, port, ready_event)
     finally:
         stopped.set()
+
+
+from apccs2_conductor import ConductorGitHub, ConductorLedger
+
+_CONDUCTOR_REQUEST = handle_mission_request
+CONDUCTOR_PATH = "/api/mission/conductor"
+
+
+def handle_mission_request(config: dict, request_dict: dict, now: datetime | None = None) -> dict:
+    """Inputs: server configuration, browser request and optional request time.
+    Outputs: conductor status or the outcome of a pause or resume request.
+    Errors: invalid requests and unavailable GitHub state become HTTP errors.
+    """
+    if not isinstance(request_dict, dict) or request_dict.get("path") != CONDUCTOR_PATH:
+        return _CONDUCTOR_REQUEST(config, request_dict, now)
+    probe = _CONDUCTOR_REQUEST(config, dict(request_dict, method="GET", path=SESSION_PATH), now)
+    if probe["http_status"] != 200:
+        return probe
+    moment = datetime.now(timezone.utc) if now is None else _parse_time(now, "now")
+    screens = config["screens"]
+    method = request_dict.get("method")
+    no_store = {"Cache-Control": "no-store"}
+    if method not in ("GET", "POST"):
+        return _blocked(405, "Method refused", {"Allow": "GET, POST"})
+    if method == "POST":
+        token = next((value for key, value in request_dict["headers"].items()
+                      if str(key).casefold() == "x-mission-session"), None)
+        if not isinstance(token, str) or not screens.valid_session(token, moment):
+            return _blocked(403, "Mission Control session required")
+        if _active_profile(config) != "owner":
+            return _blocked(403, "Owner profile required")
+        try:
+            body = json.loads(request_dict.get("body", ""))
+        except (TypeError, ValueError):
+            return _blocked(400, "Invalid Conductor action")
+        if body not in ({"action": "pause"}, {"action": "resume"}):
+            return _blocked(400, "Invalid Conductor action")
+    github = config.get("conductor_client")
+    if github is None:
+        github = ConductorGitHub()
+    try:
+        if method == "POST":
+            with screens.action_lock:
+                if body["action"] == "resume":
+                    github.resume()
+                elif not github.stops():
+                    github.pause()
+            paused = bool(github.stops() or github.stop_file())
+            return _response(200, {"paused": paused}, extra=no_store)
+        data = ConductorLedger(github).load().data
+        snapshot = {key: data.get(key) for key in
+                    ("at", "milestone", "next_task", "lanes", "wake", "message", "ticks")}
+        snapshot["stop_file"] = github.stop_file()
+        snapshot["paused"] = bool(github.stops() or snapshot["stop_file"])
+        snapshot["can_control"] = _active_profile(config) == "owner"
+        return _response(200, snapshot, extra=no_store)
+    except (fixit.GitHubError, OSError, ValueError):
+        return _blocked(503, "Conductor status or action unavailable")
