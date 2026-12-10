@@ -53,3 +53,19 @@ self.addEventListener("fetch", event => {
     return saved || fetch(event.request);
   }));
 });
+
+// The screens API has its own browser snapshot store. Retire the previous dashboard response.
+self.addEventListener("activate", event => {
+  event.waitUntil(caches.open(CACHE_NAME).then(cache => cache.delete(DASHBOARD_URL)));
+});
+
+// Refresh the cached dashboard script when this service worker updates.
+APP_FILES[APP_FILES.indexOf("dashboard.js")] =
+  new Request(new URL("dashboard.js", self.location.href), { cache: "reload" });
+// Refresh dashboard entry pages so installed copies also expose the prior-art screen.
+for (const page of ["./", "index.html", "demo.html"]) {
+  APP_FILES[APP_FILES.indexOf(page)] =
+    new Request(new URL(page, self.location.href), { cache: "reload" });
+}
+APP_FILES.push("prior-art.html", "prior-art.js", "prior-art.css",
+  "welcome.html", "welcome.js", "help.js", "help_test.html");

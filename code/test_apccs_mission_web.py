@@ -199,7 +199,8 @@ class ApccsBatchMCA2Tests(unittest.TestCase):
         """Inputs: the real web/mission folder. Outputs: PASS with no problems. Errors: assertions."""
         self.assertEqual(web_checker.WEB_FILES, SIX_FILES)
         self.assertEqual(sorted(path.name for path in REAL_WEB_DIR.iterdir()),
-                         sorted(SIX_FILES + ("dashboard.js", "demo.html")))
+                         sorted(SIX_FILES + ("dashboard.js", "demo.html", "welcome.html",
+                                             "welcome.js", "help.js", "help_test.html")))
         self.assertEqual(check_mission_web_files(str(REAL_WEB_DIR)), {"status": "PASS", "problems": []})
 
     def test_mca205_02_missing_or_symlinked_file_fails(self) -> None:

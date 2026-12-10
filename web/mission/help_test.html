@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mission control — Help command tests</title>
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+<style>
+  main { max-width: 44rem; margin: 0 auto; }
+  .test-list { list-style: none; padding: 0; }
+  .test-list li {
+    background: #1d2e41; border-radius: 8px; padding: 10px;
+    overflow-wrap: anywhere;
+  }
+  .pass { color: #52df98; font-weight: bold; }
+  .fail { color: #ff7d88; font-weight: bold; }
+</style>
+</head>
+<body>
+<header>
+<h1>Help command tests</h1>
+<p id="status">Every command is resolved without navigating and without any GitHub call.</p>
+<nav id="lane-nav" aria-label="Mission control">
+<a href="index.html">Mission control</a>
+<a href="welcome.html#help">Help</a>
+</nav>
+</header>
+<main>
+<section class="lane">
+<h2 id="summary">Running…</h2>
+<ul class="test-list" id="results"></ul>
+</section>
+</main>
+<script src="help.js"></script>
+<script>
+"use strict";
+var cases = [
+  { input: "/wait", ok: true, target: "index.html#waiting" },
+  { input: "/bots", ok: true, target: "index.html#builder" },
+  { input: "/logs", ok: true, target: "index.html#architect" },
+  { input: "/flow", ok: true, target: "index.html#flow" },
+  { input: "/status", ok: true, target: "index.html#status" },
+  { input: "/project research", ok: true, target: "index.html#research" },
+  { input: "/project apccs", ok: true, target: "index.html#pulls" },
+  { input: "/project local-models", ok: true, target: "index.html#models" },
+  { input: "/merge apccs 319", ok: true, target: "index.html#pulls",
+    messageIncludes: "does not merge" },
+  { input: "/merge Opencode- 12", ok: true, target: "index.html#pulls" },
+  { input: "/help", ok: true, target: "#help", messageIncludes: "/wait" },
+  { input: "/nope", ok: false, target: "", messageIncludes: "/help" },
+  { input: "/project", ok: false, target: "" },
+  { input: "/project nowhere", ok: false, target: "" },
+  { input: "/merge apccs nope", ok: false, target: "" },
+  { input: "/merge unknown 12", ok: false, target: "" },
+  { input: "", ok: false, target: "" }
+];
+var passed = 0;
+var list = document.getElementById("results");
+cases.forEach(function (testCase) {
+  var answer = window.MissionHelp.resolveCommand(testCase.input);
+  var pass = answer.ok === testCase.ok && answer.target === testCase.target &&
+    (!testCase.messageIncludes ||
+      answer.message.indexOf(testCase.messageIncludes) >= 0);
+  if (pass) passed += 1;
+  var item = document.createElement("li");
+  var verdict = document.createElement("span");
+  verdict.className = pass ? "pass" : "fail";
+  verdict.textContent = pass ? "PASS" : "FAIL";
+  item.appendChild(verdict);
+  item.appendChild(document.createTextNode(
+    " " + (testCase.input || "(empty)") + " → " +
+    (answer.target || "(no jump)") + " — " + answer.message.split("\n")[0]));
+  list.appendChild(item);
+});
+document.getElementById("summary").textContent =
+  passed + " of " + cases.length + " passed" +
+  (passed === cases.length ? " — all help commands pass." : " — some commands failed.");
+</script>
+</body>
+</html>

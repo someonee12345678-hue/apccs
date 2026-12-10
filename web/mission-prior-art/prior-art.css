@@ -1,0 +1,38 @@
+main:has(#prior-art-form) {
+  max-width: 48rem;
+  margin: 1rem auto;
+}
+#prior-art-form {
+  display: grid;
+  gap: .75rem;
+}
+#prior-art-form textarea, #prior-art-form button {
+  min-height: 44px;
+  padding: .65rem;
+  font: inherit;
+  color: inherit;
+  background: #203448;
+  border: 1px solid #66839f;
+  border-radius: .5rem;
+}
+#prior-art-form button {
+  justify-self: start;
+  padding-inline: 1.25rem;
+}
+header > a[href^="prior-art"], #mission-home, #prior-art-results a {
+  color: #a9e6ff;
+}
+#prior-art-results article {
+  padding: .9rem;
+  margin-bottom: .75rem;
+  border: 1px solid #405a73;
+  border-radius: .75rem;
+  background: #152232;
+  overflow-wrap: anywhere;
+}
+#prior-art-results h2, #prior-art-results p {
+  margin: 0;
+}
+#prior-art-results p {
+  margin-top: .4rem;
+}

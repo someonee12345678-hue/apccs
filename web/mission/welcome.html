@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mission control — Welcome and Help</title>
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+<style>
+  main { max-width: 44rem; margin: 0 auto; }
+  .welcome-actions, .help-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+  .welcome-actions button, .welcome-actions a, .help-row button {
+    color: #def5ff; background: #225368; border: 1px solid #405a73;
+    border-radius: 9px; min-height: 44px; padding: 10px 14px;
+    font: inherit; text-decoration: none; display: inline-flex;
+    align-items: center; cursor: pointer;
+  }
+  .welcome-actions button:first-child { background: #203448; }
+  .help-row input {
+    flex: 1 1 14rem; min-height: 44px; padding: 10px; font: inherit;
+    color: #ebf1f9; background: #0d151f; border: 1px solid #405a73;
+    border-radius: 9px;
+  }
+  #help-output { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .command-list { padding-left: 20px; }
+  .command-list code { overflow-wrap: anywhere; }
+</style>
+</head>
+<body>
+<header>
+<h1>Welcome to Mission control</h1>
+<p id="status">A short walkthrough, then the help command box.</p>
+<nav id="lane-nav" aria-label="Mission control">
+<a href="index.html">Mission control</a>
+<a href="#help">Help</a>
+</nav>
+</header>
+<main>
+<section class="lane" id="welcome-walkthrough" aria-labelledby="welcome-title">
+<p class="muted" id="welcome-progress">Card 1 of 4</p>
+<h2 id="welcome-title">Waiting for you</h2>
+<p id="welcome-body">Start here. This card holds the items that need your decision or your tap.</p>
+<div class="welcome-actions">
+<button type="button" id="welcome-skip">Skip</button>
+<button type="button" id="welcome-next">Next</button>
+</div>
+</section>
+
+<section class="lane" id="welcome-done" hidden>
+<h2>You have seen the walkthrough</h2>
+<p>Open Mission control, replay the four cards, or use the help command box below.</p>
+<div class="welcome-actions">
+<a href="index.html">Open Mission control</a>
+<button type="button" id="welcome-replay">Replay walkthrough</button>
+</div>
+</section>
+
+<section class="lane" id="help" aria-labelledby="help-title">
+<h2 id="help-title">Help</h2>
+<p>Type a command and tap Go. Commands only jump to a card or lane on this
+site. They make no GitHub calls, and <code>/merge</code> does not merge
+anything — it jumps to GitHub PRs so you can find the pull request.</p>
+<form id="help-form">
+<label for="help-input">Command</label>
+<div class="help-row">
+<input id="help-input" name="command" type="text" autocomplete="off"
+  autocapitalize="none" spellcheck="false" placeholder="/help">
+<button type="submit">Go</button>
+</div>
+</form>
+<p id="help-output" role="status" aria-live="polite"></p>
+<ul class="command-list">
+<li><code>/wait</code> — Waiting for you</li>
+<li><code>/bots</code> — Builder lane</li>
+<li><code>/logs</code> — recent queue and activity entries</li>
+<li><code>/flow</code> — Flow chart</li>
+<li><code>/status</code> — status line</li>
+<li><code>/project &lt;name&gt;</code> — a lane or project, such as <code>/project research</code></li>
+<li><code>/merge &lt;repo&gt; &lt;number&gt;</code> — jump to GitHub PRs to find it</li>
+<li><code>/help</code> — show the command list</li>
+</ul>
+<p class="muted"><a href="help_test.html">Run the help command tests</a></p>
+</section>
+</main>
+<script src="welcome.js"></script>
+<script src="help.js"></script>
+</body>
+</html>
