@@ -17,13 +17,13 @@ import hashlib
 import json
 from pathlib import Path
 from typing import Any
-from zoneinfo import ZoneInfo
 
+from apccs2_timezone import vancouver_tz
 from apccs_logs import parse_and_check_log_v2_record
 from apccs_status import read_batch_status_cards
 
 
-LOG_TIME_ZONE = ZoneInfo("America/Vancouver")
+LOG_TIME_ZONE = vancouver_tz()
 AGENT_CODE_NAMES = {"GE": "Gemini", "MU": "Muse", "CG": "ChatGPT/Codex", "CL": "Claude", "MI": "Owner"}
 OWNER_NAME = AGENT_CODE_NAMES["MI"]
 GATE_NAME = "Gate"
