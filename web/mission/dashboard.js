@@ -356,6 +356,10 @@ function drawApprovals(data, now, offline) {
   const list = element(block, "ul", "", "items");
   if (!data.lanes.waiting.length) element(block, "p", "No items in the available data.", "muted");
   for (const entry of data.lanes.waiting) {
+    if (entry.pull_status) {
+      showRow(list, { ...entry, state: entry.pull_status }, now);
+      continue;
+    }
     if (!entry.builder) {
       showRow(list, entry, now);
       continue;
@@ -523,6 +527,10 @@ function demoScreens(project) {
       title: "Update the benchmark runner", state: "Checks failed", review: false };
     data.lanes.waiting.push(failed);
     const merge = data.lanes.owner[0];
+    data.lanes.waiting.push(
+      { ...merge, number: 40, title: "Refresh the job status display", pull_status: "merged ✓ (pulled)" },
+      { ...merge, number: 41, title: "Update the phone benchmark", pull_status: "merged, not pulled yet" }
+    );
     data.projects = Object.fromEntries(screenProjects.map(repo => [repo, {
       open_count: data.lanes.waiting.filter(entry => entry.repo === repo && entry.builder).length,
       merged: repo === merge.repo ? [merge] : []
@@ -553,7 +561,8 @@ function actInDemo(entry, action) {
     entry.held = true;
     return;
   }
-  demoData.lanes.waiting = demoData.lanes.waiting.filter(item => item !== entry);
+  demoData.lanes.waiting = demoData.lanes.waiting.map(item => item === entry
+    ? { ...entry, at, state: "Merged", pull_status: "merged, not pulled yet" } : item);
   const project = demoData.projects[entry.repo];
   project.open_count -= 1;
   project.merged.unshift({ ...entry, at, state: "Merged" });
@@ -1026,3 +1035,5 @@ if (location.hash === "#conductor") {
 window.setInterval(() => {
   if (!document.hidden) refreshConductor();
 }, REFRESH_MS);
+
+import("./versions.js").catch(() => {});

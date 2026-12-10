@@ -2053,3 +2053,97 @@ def handle_mission_request(config: dict, request_dict: dict, now: datetime | Non
         return _response(200, snapshot, extra=no_store)
     except (fixit.GitHubError, OSError, ValueError):
         return _blocked(503, "Conductor status or action unavailable")
+
+
+# Keep checkout freshness separate from the slower activity and approval refresh.
+from apccs2_mission_versions import (
+    VERSIONS_PATH, MissionVersions, git_commit, merged_pull_state, revision,
+)
+
+_PRIOR_ART_ASSETS["versions.js"] = CONTENT_TYPES["app.js"]
+DASHBOARD_ASSETS["versions.js"] = CONTENT_TYPES["app.js"]
+_VERSION_REQUEST = handle_mission_request
+_VERSION_RUN = run_mission_server
+_VERSION_ROW = row
+
+
+def row(repo: str, item: dict, state: str, details: list | None = None) -> dict:
+    """Inputs: repository and item. Outputs: a row with the main merge SHA when available. Errors: invalid item ID."""
+    entry = _VERSION_ROW(repo, item, state, details)
+    base = item.get("base")
+    merge = revision(item.get("merge_commit_sha"), full=True)
+    if item.get("merged_at") and merge and isinstance(base, dict) and base.get("ref") == "main":
+        entry["merge_commit"] = merge
+    return entry
+
+
+class MissionScreens(MissionScreens):
+    def __init__(self, config: dict) -> None:
+        super().__init__(config)
+        self.repo_root = Path(config["repo_root"]) if "repo_root" in config else None
+
+    def get(self, now: datetime, project: str, force: bool) -> dict:
+        """Inputs: time, project and refresh flag. Outputs: screens with recent merge cards. Errors: unavailable checkouts are reported."""
+        result = super().get(now, project, force)
+        if self.repo_root is None:
+            return result
+        waiting = result["lanes"]["waiting"]
+        for repo, source in result["projects"].items():
+            if project and repo != project:
+                continue
+            merges = [entry for entry in (source["merged"] or []) if entry.get("merge_commit")][:5]
+            if not merges:
+                continue
+            checkout = self.repo_root if repo == "apccs" else self.repo_root.parent / repo
+            head = git_commit(checkout)
+            if head is None and repo == "deepseek-phone-bridge":
+                for candidate in (self.repo_root.parent / "deepseek-github-bridge",
+                                  Path.home() / "deepseek-github-bridge"):
+                    head = git_commit(candidate)
+                    if head:
+                        checkout = candidate
+                        break
+            waiting.extend(dict(entry, pull_status=merged_pull_state(checkout, head, entry["merge_commit"]))
+                           for entry in merges)
+        return result
+
+
+def handle_mission_request(config: dict, request_dict: dict, now: datetime | None = None) -> dict:
+    """Inputs: config and loopback request. Outputs: version status or existing response. Errors: HTTP refusals."""
+    raw = request_dict.get("path") if isinstance(request_dict, dict) else None
+    path, _, query = raw.partition("?") if isinstance(raw, str) else ("", "", "")
+    if path != VERSIONS_PATH:
+        return _VERSION_REQUEST(config, request_dict, now)
+    probe = _VERSION_REQUEST(config, dict(request_dict, method="GET", path=SESSION_PATH), now)
+    if probe["http_status"] != 200:
+        return probe
+    if request_dict.get("method") != "GET":
+        return _blocked(405, "Method refused", {"Allow": "GET"})
+    if query not in ("", "refresh=1"):
+        return _blocked(400, "Invalid version check")
+    versions = config.get("versions")
+    if versions is None:
+        return _blocked(503, "Version checks are unavailable")
+    moment = datetime.now(timezone.utc) if now is None else _parse_time(now, "now")
+    return _response(200, versions.get(moment, force=bool(query)), extra={"Cache-Control": "no-store"})
+
+
+def run_mission_server(config: dict, host: str = "127.0.0.1", port: int = DEFAULT_PORT,
+                       ready_event: threading.Event | None = None) -> None:
+    """Inputs: server config and address. Outputs: a server with version status. Errors: server startup failures propagate."""
+    if not isinstance(config, dict) or "dashboard_used" not in config:
+        return _VERSION_RUN(config, host, port, ready_event)
+    root = Path(config["repo_root"])
+    access = config.get("termux_access_path")
+
+    def _heartbeat() -> Path:
+        log = Path(access) if access else termux_access_path()
+        return log.with_name("bridge-status.json")
+
+    versions = MissionVersions(root, _heartbeat, GitHub, GitHubUnavailable, OWNER)
+    stopped = threading.Event()
+    threading.Thread(target=versions.monitor, args=(stopped,), name="mission-versions", daemon=True).start()
+    try:
+        return _VERSION_RUN(dict(config, versions=versions), host, port, ready_event)
+    finally:
+        stopped.set()
