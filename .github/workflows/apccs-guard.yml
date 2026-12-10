@@ -12,6 +12,7 @@
 # Safety: this job never runs the pull request's code. It only reads file
 # names and file contents with git. It has read-only access and no secrets.
 name: APCCS guard
+run-name: "APCCS guard for PR #${{ github.event.pull_request.number }} at ${{ github.event.pull_request.head.sha }}"
 
 on:
   pull_request_target:
@@ -21,7 +22,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: apccs-guard-${{ github.event.pull_request.number }}
+  group: apccs-guard-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
 jobs:
@@ -31,7 +32,7 @@ jobs:
     timeout-minutes: 3
     steps:
       - name: Get main's copy of the rules (never the pull request's code)
-        uses: actions/checkout@v4
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           fetch-depth: 0
 
