@@ -1877,3 +1877,121 @@ def handle_mission_request(config: dict, request_dict: dict, now: datetime | Non
         assets = Path(config["repo_root"]) / "web" / "mission-prior-art"
         config = dict(config, web_dir=assets)
     return _PRIOR_ART_PREVIOUS_REQUEST(config, request_dict, now)
+
+
+# Fix-it uses the same loopback request boundary as the other Mission screens.
+import apccs2_fixit as fixit
+from apccs2_mission_bots import workers_for_profile
+
+_FIXIT_RUN = run_mission_server
+_FIXIT_REQUEST = handle_mission_request
+_FIXIT_BOTS = MissionBots
+_FIXIT_SCREENS = MissionScreens
+FIXIT_PATH = "/api/mission/fixit"
+
+
+def _active_profile(config):
+    return config.get("profile", os.environ.get("APCCS_PROFILE", "owner"))
+
+
+class MissionFixit:
+    def __init__(self, config):
+        self.profile = _active_profile(config)
+        self.settings = fixit.registry()
+        fixit.profile_settings(self.profile, self.settings)
+        self.data = fixit.new_ledger()
+        self.github = config.get("fixit_client_factory", fixit.GitHub)
+        self.problem = None
+
+    def monitor(self, stopped: threading.Event) -> None:
+        """Inputs: Server stop event. Outputs: Latest ledger snapshot refreshed every fifteen minutes.
+        Errors: GitHub failures become status.
+        """
+        while not stopped.is_set():
+            started = datetime.now(timezone.utc)
+            try:
+                self.data = fixit.sweep(self.github(), started, self.profile, self.settings)
+                self.problem = None
+            except (fixit.GitHubError, OSError, ValueError, KeyError):
+                self.problem = "Fix-it sweep unavailable. Showing the last saved result."
+                try:
+                    self.data = fixit.Ledger(self.github()).load().data
+                except (fixit.GitHubError, OSError, ValueError):
+                    pass
+            elapsed = (datetime.now(timezone.utc) - started).total_seconds()
+            stopped.wait(max(0, 15 * 60 - elapsed))
+
+    def snapshot(self, now: datetime) -> dict:
+        """Inputs: Ledger, time and profile. Outputs: Fix-it cards, totals and source statuses.
+        Errors: Invalid configuration raises.
+        """
+        return dict(fixit.snapshot(self.data, now, self.profile, self.settings), problem=self.problem)
+
+
+class MissionScreens(_FIXIT_SCREENS):
+    def __init__(self, config):
+        super().__init__(config)
+        self.profile = _active_profile(config)
+
+    def act(self, action: str, repo: str, number: int, head: str, now: datetime) -> dict:
+        """Inputs: Validated action and pull request. Outputs: Action response with profile restrictions.
+        Errors: Invalid profile raises.
+        """
+        if action == "merge" and not fixit.profile_settings(self.profile, fixit.registry())["allow_merges"]:
+            return _blocked(403, "Merges are unavailable in this profile")
+        return super().act(action, repo, number, head, now)
+
+
+class MissionBots(_FIXIT_BOTS):
+    def __init__(self, screens, config):
+        super().__init__(screens, config)
+        self.fixit = config.get("fixit")
+        self.profile = _active_profile(config)
+
+    def _collect(self, now):
+        result = super()._collect(now)
+        if self.profile == "owner" and self.fixit is None:
+            return result
+        settings = self.fixit.settings if self.fixit else fixit.registry()
+        data = self.fixit.data if self.fixit else fixit.new_ledger()
+        result["workers"] = workers_for_profile(result["workers"], self.profile, settings, data, now)
+        blocked = {worker["id"] for worker in result["workers"] if worker["status"] == "blocked"}
+        result["suggestions"] = [item for item in result["suggestions"] if item["worker"] not in blocked]
+        result["profile"] = self.profile
+        return result
+
+
+def handle_mission_request(config: dict, request_dict: dict, now: datetime | None=None) -> dict:
+    """Inputs: Server config and browser request. Outputs: Fix-it or existing Mission Control response.
+    Errors: Invalid requests receive an HTTP error.
+    """
+    if not isinstance(request_dict, dict) or request_dict.get("path") != FIXIT_PATH:
+        return _FIXIT_REQUEST(config, request_dict, now)
+    probe = _FIXIT_REQUEST(config, dict(request_dict, method="GET", path=SESSION_PATH), now)
+    if probe["http_status"] != 200:
+        return probe
+    if request_dict.get("method") != "GET":
+        return _blocked(405, "Method refused", {"Allow": "GET"})
+    monitor = config.get("fixit")
+    if monitor is None:
+        return _blocked(503, "Fix-it is unavailable")
+    moment = datetime.now(timezone.utc) if now is None else _parse_time(now, "now")
+    return _response(200, monitor.snapshot(moment), extra={"Cache-Control": "no-store"})
+
+
+def run_mission_server(config: dict, host: str="127.0.0.1", port: int=DEFAULT_PORT, ready_event: threading.Event | None=None) -> None:
+    """Inputs: Server settings and loopback address. Outputs: Mission Control and its Fix-it monitor.
+    Errors: Invalid config or server startup failures propagate.
+    """
+    if not isinstance(config, dict) or config.get("dashboard") is None or host != "127.0.0.1":
+        return _FIXIT_RUN(config, host, port, ready_event)
+    monitor = MissionFixit(config)
+    stopped = threading.Event()
+    # The default dashboard launcher has a usage event. Test and embedded
+    # servers can supply their own client explicitly.
+    if "dashboard_used" in config or "fixit_client_factory" in config:
+        threading.Thread(target=monitor.monitor, args=(stopped,), name="mission-fixit", daemon=True).start()
+    try:
+        return _FIXIT_RUN(dict(config, fixit=monitor), host, port, ready_event)
+    finally:
+        stopped.set()

@@ -20,6 +20,7 @@ APCCS is a Python library: Python 3.11 or newer, standard library only. The code
 10. **Canary:** each batch's test class prints that batch's canary line (for example `Canary check: T = W -> compass`) when it runs, as the APCCS process requires.
 11. **No secrets or personal details:** no API keys, passwords, tokens, keystore files, real names, email addresses or phone numbers. Use made-up data such as `person@example.com`.
 12. **Do only what was asked.** Build the instructions as worded in `plan/QUEUE.md`. If the wording is missing, unclear or can't be done within these rules, say so in the pull request instead of guessing.
+13. New code modules use the `apccs2_` prefix; `code/apccs_*.py` is capped at 32 by a frozen test.
 
 ## Before you finish
 
