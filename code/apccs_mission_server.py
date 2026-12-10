@@ -2053,3 +2053,73 @@ def handle_mission_request(config: dict, request_dict: dict, now: datetime | Non
         return _response(200, snapshot, extra=no_store)
     except (fixit.GitHubError, OSError, ValueError):
         return _blocked(503, "Conductor status or action unavailable")
+
+
+from apccs2_intake_chat import IntakeChat
+import apccs2_intake_projects as intake_projects
+
+_INTAKE_PREVIOUS_REQUEST = handle_mission_request
+_INTAKE_CHAT = IntakeChat()
+INTAKE_PATH = "/api/mission/projects"
+
+
+def handle_mission_request(config: dict, request_dict: dict, now: datetime | None = None) -> dict:
+    """Inputs: Mission Control config, request and time.
+    Outputs: Project list or intake response. Errors: HTTP error for invalid requests.
+    """
+    if not isinstance(request_dict, dict) or request_dict.get("path") != INTAKE_PATH:
+        return _INTAKE_PREVIOUS_REQUEST(config, request_dict, now)
+    probe = _INTAKE_PREVIOUS_REQUEST(config, dict(request_dict, method="GET", path=SESSION_PATH), now)
+    if probe["http_status"] != 200:
+        return probe
+    profile = _active_profile(config)
+    projects = intake_projects.Projects(config.get("intake_root", Path(__file__).resolve().parent.parent))
+    method = request_dict.get("method")
+    moment = datetime.now(timezone.utc) if now is None else _parse_time(now, "now")
+    no_store = {"Cache-Control": "no-store"}
+    try:
+        if method == "GET":
+            return _response(200, {"projects": projects.list(profile), "profile": profile}, extra=no_store)
+        if method != "POST":
+            return _blocked(405, "Method refused", {"Allow": "GET, POST"})
+        token = next((value for key, value in request_dict["headers"].items()
+                      if str(key).casefold() == "x-mission-session"), None)
+        if not isinstance(token, str) or not config["screens"].valid_session(token, moment):
+            return _blocked(403, "Mission Control session required")
+        body = json.loads(request_dict.get("body", ""))
+        chat = config.get("intake_chat", _INTAKE_CHAT)
+        return _response(200, chat.respond(projects, token, profile, body, moment,
+                                           config.get("intake_second_opinion")), extra=no_store)
+    except PermissionError as error:
+        return _response(403, {"error": str(error)}, extra=no_store)
+    except (TypeError, ValueError) as error:
+        return _response(400, {"error": str(error)}, extra=no_store)
+    except OSError:
+        return _response(503, {"error": "Projects are unavailable right now."}, extra=no_store)
+
+
+_PROJECT_REQUEST = handle_mission_request
+
+
+def handle_mission_request(config: dict, request_dict: dict, now: datetime | None = None) -> dict:
+    """Inputs: Mission Control config, request and time.
+    Outputs: Existing response with project failures on Fix-it.
+    Errors: Project I/O errors leave the existing response available.
+    """
+    response = _PROJECT_REQUEST(config, request_dict, now)
+    if (not isinstance(request_dict, dict) or request_dict.get("path") != FIXIT_PATH
+            or request_dict.get("method") != "GET" or response["http_status"] not in {200, 503}):
+        return response
+    projects = intake_projects.Projects(config.get("intake_root", Path(__file__).resolve().parent.parent))
+    moment = datetime.now(timezone.utc) if now is None else _parse_time(now, "now")
+    profile = _active_profile(config)
+    try:
+        cards = projects.failures(profile, moment)
+    except (OSError, ValueError):
+        return response
+    if not cards:
+        return response
+    data = (response["body"] if response["http_status"] == 200
+            else fixit.snapshot(fixit.new_ledger(), moment, profile, fixit.registry()))
+    data["failures"] = sorted([*data["failures"], *cards], key=lambda card: card["at"], reverse=True)
+    return _response(200, data, extra={"Cache-Control": "no-store"})

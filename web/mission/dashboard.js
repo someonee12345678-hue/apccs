@@ -1026,3 +1026,131 @@ if (location.hash === "#conductor") {
 window.setInterval(() => {
   if (!document.hidden) refreshConductor();
 }, REFRESH_MS);
+
+{
+  const projectPanel = document.createElement("section");
+  const projectHeading = document.createElement("h2");
+  projectHeading.textContent = "Projects";
+  projectPanel.append(projectHeading);
+  const projectForm = document.createElement("form");
+  const projectLabel = document.createElement("label");
+  projectLabel.textContent = "What do you want to make?";
+  const projectInput = document.createElement("input");
+  projectInput.name = "project-idea";
+  projectInput.required = true;
+  projectInput.maxLength = 2000;
+  projectLabel.append(" ", projectInput);
+  const projectSend = document.createElement("button");
+  projectSend.textContent = "Send";
+  const projectDemoLabel = document.createElement("label");
+  const projectDemo = document.createElement("input");
+  projectDemo.type = "checkbox";
+  projectDemo.checked = new URLSearchParams(location.search).get("demo") === "1" ||
+    location.pathname.endsWith("/demo.html");
+  projectDemoLabel.append(projectDemo, " Try a demo");
+  projectForm.append(projectLabel, " ", projectSend);
+  const projectReply = document.createElement("p");
+  projectReply.role = "status";
+  const projectChoices = document.createElement("div");
+  const projectList = document.createElement("ul");
+  projectPanel.append(projectDemoLabel, projectForm, projectReply, projectChoices, projectList);
+  document.querySelector("header")?.after(projectPanel);
+  let projectSession;
+
+  function projectButton(text, action) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = text;
+    button.addEventListener("click", action);
+    return button;
+  }
+
+  async function loadProjects() {
+    projectList.replaceChildren();
+    if (projectDemo.checked) return;
+    try {
+      const response = await fetch("/api/mission/projects", { cache: "no-store" });
+      if (!response.ok) return;
+      const data = await response.json();
+      if (projectDemo.checked) return;
+      for (const project of data.projects) {
+        const row = document.createElement("li");
+        const bar = document.createElement("progress");
+        bar.max = project.milestones.length;
+        bar.value = project.completed;
+        bar.setAttribute("aria-label", project.name + " progress");
+        row.append(project.name + " ", bar, " " + project.completed + "/" + bar.max + " · " + project.status);
+        if (project.owner_card) {
+          const card = document.createElement("p");
+          card.textContent = project.owner_card.title + " · " + project.owner_card.status;
+          row.append(card, projectButton("Approve", () => projectRequest({ action: "approve", slug: project.slug })),
+            projectButton("Pause", () => projectRequest({ action: "pause", slug: project.slug })));
+        }
+        projectList.append(row);
+      }
+    } catch {
+      projectReply.textContent = "Open Mission Control on your device to see saved projects.";
+    }
+  }
+
+  async function projectRequest(body) {
+    if (projectSend.disabled) return;
+    projectSend.disabled = true;
+    const demo = projectDemo.checked;
+    try {
+      if (!projectSession) {
+        const session = await fetch("/api/mission/session", { cache: "no-store" });
+        if (!session.ok) throw new Error("Open Mission Control on your device to try project intake.");
+        projectSession = (await session.json()).token;
+      }
+      const response = await fetch("/api/mission/projects", {
+        method: "POST", headers: { "Content-Type": "application/json", "X-Mission-Session": projectSession },
+        body: JSON.stringify({ ...body, demo }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || "Project intake is unavailable.");
+      if (demo !== projectDemo.checked) return;
+      projectChoices.replaceChildren();
+      projectReply.textContent = data.question || data.goal || "";
+      if (data.kind === "confirm" || data.kind === "resume") {
+        projectChoices.append(projectButton("Yes", () => projectRequest({ action: data.kind })),
+          projectButton("No", () => projectRequest({ action: "cancel" })));
+      } else if (data.kind === "interview") {
+        const selects = data.questions.map(question => {
+          const label = document.createElement("label");
+          const select = document.createElement("select");
+          question.choices.forEach(choice => select.add(new Option(choice, choice, choice === question.default)));
+          label.append(question.question + " ", select);
+          projectChoices.append(label);
+          return [question.id, select];
+        });
+        projectChoices.append(projectButton(demo ? "Preview project" : "Start " + data.name, () => projectRequest({
+          action: "finish", answers: Object.fromEntries(selects.map(([id, select]) => [id, select.value])),
+        })), projectButton("Cancel", () => projectRequest({ action: "cancel" })));
+      } else if (data.kind === "project") {
+        projectReply.textContent = demo ? "Demo project: " + data.project.name + " · " + data.project.milestones.join(" → ") :
+          data.project.name + " · " + data.project.status;
+        await loadProjects();
+      } else {
+        projectReply.textContent = "We can keep chatting. Tell me what you want to make whenever you're ready.";
+      }
+    } catch (error) {
+      projectReply.textContent = error.message;
+    } finally {
+      projectSend.disabled = false;
+    }
+  }
+
+  projectForm.addEventListener("submit", event => {
+    event.preventDefault();
+    const message = projectInput.value;
+    projectInput.value = "";
+    projectRequest({ action: "message", message });
+  });
+  projectDemo.addEventListener("change", () => {
+    projectReply.textContent = projectDemo.checked ? "Try “Make a game called Moon Garden.”" : "";
+    projectChoices.replaceChildren();
+    loadProjects();
+  });
+  loadProjects();
+}
