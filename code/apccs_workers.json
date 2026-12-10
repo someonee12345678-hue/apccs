@@ -1,0 +1,162 @@
+[
+  {
+    "id": "codex",
+    "name": "ChatGPT via Codex CI",
+    "cost": "plan",
+    "tier": "plan",
+    "kinds": [
+      "code",
+      "test"
+    ],
+    "lane": "codex",
+    "auto_route": true,
+    "status": "ready",
+    "last_used": null,
+    "notes": "Plan lane. Availability comes from Codex usage reset comments and workflow activity."
+  },
+  {
+    "id": "opencode",
+    "name": "OpenCode",
+    "cost": "free",
+    "tier": "cloud",
+    "kinds": [
+      "code",
+      "research",
+      "test"
+    ],
+    "lane": "opencode",
+    "auto_route": true,
+    "status": "ready",
+    "last_used": null,
+    "notes": "Free Opencode- queue lane."
+  },
+  {
+    "id": "nvidia",
+    "name": "NVIDIA",
+    "cost": "free",
+    "tier": "cloud",
+    "kinds": [
+      "research",
+      "chat"
+    ],
+    "lane": null,
+    "auto_route": true,
+    "status": "ready",
+    "last_used": null,
+    "notes": "Free API for the case-law engine."
+  },
+  {
+    "id": "groq",
+    "name": "Groq",
+    "cost": "free",
+    "tier": "cloud",
+    "kinds": [
+      "research",
+      "chat"
+    ],
+    "lane": null,
+    "auto_route": true,
+    "status": "ready",
+    "last_used": null,
+    "notes": "Free API for the case-law engine."
+  },
+  {
+    "id": "qwen-phone",
+    "name": "Local Qwen4 on the phone",
+    "cost": "free",
+    "tier": "local",
+    "kinds": [
+      "code",
+      "research",
+      "test",
+      "chat"
+    ],
+    "lane": null,
+    "auto_route": true,
+    "status": "ready",
+    "last_used": null,
+    "notes": "Opencode- phone/llm/qwen4."
+  },
+  {
+    "id": "qwen-laptop",
+    "name": "Local Qwen4 on the laptop",
+    "cost": "free",
+    "tier": "local",
+    "kinds": [
+      "code",
+      "research",
+      "test",
+      "chat"
+    ],
+    "lane": null,
+    "auto_route": true,
+    "status": "ready",
+    "last_used": null,
+    "notes": "Laptop Qwen4 bench results in Opencode-."
+  },
+  {
+    "id": "muse",
+    "name": "Muse",
+    "cost": "plan",
+    "tier": "manual",
+    "kinds": [
+      "code",
+      "research",
+      "test",
+      "chat"
+    ],
+    "lane": "muse",
+    "auto_route": false,
+    "status": "ready",
+    "last_used": null,
+    "notes": "Manual lane. The Owner pastes a card."
+  },
+  {
+    "id": "qwen-web",
+    "name": "Qwen web through Folder Agent",
+    "cost": "free",
+    "tier": "cloud",
+    "kinds": [
+      "code",
+      "research",
+      "chat"
+    ],
+    "lane": null,
+    "auto_route": true,
+    "status": "ready",
+    "last_used": null,
+    "notes": "Folder Agent, real jobs only."
+  },
+  {
+    "id": "deepseek",
+    "name": "DeepSeek web",
+    "cost": "free",
+    "tier": "manual",
+    "kinds": [
+      "code",
+      "research",
+      "chat"
+    ],
+    "lane": null,
+    "auto_route": false,
+    "status": "blocked",
+    "last_used": null,
+    "blocked_until": "2026-12-16T21:13:00-08:00",
+    "notes": "Manual only after the Owner's block expires."
+  },
+  {
+    "id": "claude",
+    "name": "Claude",
+    "cost": "plan",
+    "tier": "manual",
+    "kinds": [
+      "research",
+      "chat"
+    ],
+    "lane": null,
+    "auto_route": false,
+    "status": "ready",
+    "last_used": null,
+    "notes": "Architecture only."
+  }
+]

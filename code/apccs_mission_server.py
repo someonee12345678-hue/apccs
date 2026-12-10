@@ -1030,3 +1030,743 @@ def start_mission_dashboard() -> None:
     finally:
         stopped.set()
         used.set()
+
+
+# Mission Control screens. Keep the snapshot and v2 API compatible for existing clients.
+from collections.abc import Iterable
+import hmac
+import secrets
+from urllib.parse import parse_qs
+
+from apccs_status import _append_record
+
+PROJECTS = (*REPOS, "omniguide", "corolla-obd")
+SCREENS_PATH = "/api/mission/screens"
+APPROVAL_PATH = "/api/mission/approval"
+SESSION_PATH = "/api/mission/session"
+BUILDERS = {"codex-ci": "ChatGPT", "opencode": "OpenCode", "muse": "Muse"}
+
+
+def approval_card(github: GitHub, entry: dict, pull: dict) -> dict:
+    """Inputs: GitHub, a waiting row and its pull request.
+    Outputs: the approval card metadata. Errors: unavailable file data prompts review.
+    """
+    base = f"/repos/{OWNER}/{entry['repo']}/pulls/{entry['number']}"
+    head = pull.get("head") or {}
+    count = None
+    review = entry["repo"] == "deepseek-phone-bridge"
+    try:
+        detail = github.get(base)
+        count = detail.get("changed_files") if isinstance(detail, dict) else None
+        if not review:
+            for file in pages(github, base + "/files"):
+                for name in (file.get("filename"), file.get("previous_filename")):
+                    if isinstance(name, str) and (name.startswith(".github/workflows/")
+                                                 or name == "phone/phone_runner.py"):
+                        review = True
+    except GitHubUnavailable:
+        review = True
+    return dict(entry, changed_files=count, review=review, head=head.get("sha"),
+                builder=BUILDERS.get(str(head.get("ref", "")).partition("/")[0], "Unknown builder"),
+                held="hold" in labels(pull))
+
+
+def log_rows(lines: Iterable[str], source: str) -> list:
+    """Inputs: JSONL lines and a source name.
+    Outputs: display rows. Errors: malformed records are skipped.
+    """
+    rows = []
+    for line in lines:
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(record, dict) or not timestamp(record.get("time")):
+            continue
+        if source == "Action":
+            repo, number = record.get("repo"), record.get("pr")
+            action, state = record.get("action"), record.get("result")
+            if repo not in PROJECTS or action not in ("merge", "hold"):
+                continue
+            title = action.capitalize()
+        else:
+            repo, number = "Opencode-", record.get("issue")
+            state = record.get("event")
+            if state not in ("granted", "refused", "finished"):
+                continue
+            title = "Termux access"
+        if type(number) is not int or number < 1 or not isinstance(state, str):
+            continue
+        details = []
+        for label in ("reason", "exit_code", "duration"):
+            value = record.get(label)
+            if isinstance(value, (str, int, float)):
+                details.append(TOKEN_PATTERN.sub("[redacted]", f"{label} · {value}"))
+        rows.append({"repo": repo, "title": f"{title} #{number}", "state": TOKEN_PATTERN.sub("[redacted]", state),
+                     "at": record["time"], "source": source, "details": details})
+    return rows
+
+
+def termux_access_path() -> Path:
+    """Inputs: the running bridge process, when visible, and the home directory.
+    Outputs: the phone runner's access log path. Errors: inaccessible processes use the default.
+    """
+    home = Path.home()
+    folder = home / "storage/shared/code_requests"
+    try:
+        processes = sorted((path for path in Path("/proc").iterdir() if path.name.isdigit()),
+                           key=lambda path: int(path.name))
+    except OSError:
+        processes = []
+    for process in processes:
+        try:
+            args = (process / "cmdline").read_bytes().decode(errors="replace").rstrip("\0").split("\0")
+        except OSError:
+            continue
+        if not any(arg.endswith("deepseek-github-bridge/bridge.py") for arg in args):
+            continue
+        for index, arg in enumerate(args):
+            if arg == "--input" and index + 1 < len(args) and args[index + 1]:
+                return Path(args[index + 1]).expanduser() / "bot-access-log.jsonl"
+            if arg.startswith("--input=") and arg[8:]:
+                return Path(arg[8:]).expanduser() / "bot-access-log.jsonl"
+        break
+    return folder / "bot-access-log.jsonl"
+
+
+def read_screen_log(path: Path, source: str) -> tuple[list, bool]:
+    """Inputs: the local log path and source name. Outputs: rows and availability.
+    Errors: a read failure is returned as unavailable.
+    """
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        return log_rows(lines, source), True
+    except FileNotFoundError:
+        return [], source == "Action"
+    except OSError:
+        return [], False
+
+
+class ScreenGitHub:
+    """Collect pulls and phone result details while reusing the dashboard lanes."""
+
+    def __init__(self, github: GitHub, repo: str) -> None:
+        self.github = github
+        self.mode = github.mode
+        self.base = f"/repos/{OWNER}/{repo}"
+        self.pulls = []
+        self.phone_issues = []
+        self.phone_comments = {}
+
+    def get(self, endpoint: str) -> dict | list:
+        """Inputs: a v2 GitHub endpoint. Outputs: its payload, with pulls and phone jobs retained.
+        Errors: GitHubUnavailable when the upstream API fails.
+        """
+        if endpoint.startswith(self.base + "/pulls?"):
+            endpoint = re.sub(r"state=open\b", "state=all", endpoint, count=1)
+            result = self.github.get(endpoint)
+            if isinstance(result, list):
+                self.pulls.extend(result)
+            return result
+        result = self.github.get(endpoint)
+        if self.base.endswith("/workflows") and isinstance(result, list):
+            if endpoint.startswith(self.base + "/issues?") and "labels=phone-job" in endpoint:
+                self.phone_issues.extend(item for item in result if "pull_request" not in item)
+            match = re.fullmatch(re.escape(self.base) + r"/issues/(\d+)/comments\?.*", endpoint)
+            if match:
+                self.phone_comments.setdefault(int(match[1]), []).extend(result)
+        return result
+
+
+def collect_screen_repo(github: GitHub, repo: str) -> dict:
+    """Inputs: GitHub and a project name. Outputs: lanes, pull counts and log rows.
+    Errors: GitHubUnavailable when required repository data cannot be read.
+    """
+    client = ScreenGitHub(github, repo)
+    lanes = collect_repo(client, repo)
+    pull_map = {pull["number"]: pull for pull in client.pulls}
+    lanes["waiting"] = [
+        approval_card(github, entry, pull_map[entry["number"]]) if "/pull/" in entry["path"] else entry
+        for entry in lanes["waiting"]
+    ]
+    merged = sorted(lanes["owner"], key=lambda item: sort_time(item, "at"), reverse=True)
+    workflow_logs = []
+    base = client.base
+    for resource, key, source, date_field in (
+        ("actions/runs", "workflow_runs", "Workflow run", "updated_at"),
+        ("releases", None, "Release", "published_at"),
+    ):
+        try:
+            for item in pages(github, f"{base}/{resource}", key, limit=50):
+                if not timestamp(item.get(date_field)):
+                    continue
+                if source == "Release":
+                    if item.get("draft"):
+                        continue
+                    entry = {"repo": repo, "title": item.get("name") or item.get("tag_name") or "Release",
+                             "state": "Published", "details": []}
+                else:
+                    entry = row(repo, item, item.get("conclusion") or item.get("status", "Unknown"))
+                apk = bool(re.search(r"\bapk\b", f"{item.get('name')} {item.get('path')}", re.I))
+                workflow_logs.append(dict(entry, at=item[date_field], source=source,
+                                          milestone=source == "Release" or (apk and entry["state"] == "success")))
+        except GitHubUnavailable:
+            lanes["run_problem"] = "Some workflow or release history is unavailable"
+    logs = [dict(entry, source="Merge", milestone=True) for entry in merged]
+    for issue in client.phone_issues:
+        entry, _, result = phone_result(issue, client.phone_comments.get(issue["number"], []))
+        apk = re.search(r"\bapk\b", entry["title"] + "\n" + result, re.I)
+        built = re.search(r"\b(?:success(?:ful|fully)?|completed|built)\b", result, re.I)
+        logs.append(dict(entry, source="Phone job", details=result.splitlines(),
+                         milestone=bool(apk and built and entry["state"] not in ("Error", "Waiting for you"))))
+    logs.extend(workflow_logs)
+    return {"lanes": lanes, "open_count": sum(pull.get("state") == "open" for pull in client.pulls),
+            "merged": merged[:20], "logs": logs}
+
+
+def project_snapshot(sources: dict, project: str, local_logs: list) -> dict:
+    """Inputs: repository data, an optional project and local logs.
+    Outputs: filtered lanes and activity with project totals. Errors: ValueError for an unknown project.
+    """
+    if project and project not in PROJECTS:
+        raise ValueError("Unknown project")
+    selected = {repo: source for repo, source in sources.items() if not project or repo == project}
+    lanes = {key: [] for key in LANES}
+    for source in selected.values():
+        for key in lanes:
+            lanes[key].extend(source.get("lanes", {}).get(key, []))
+    for key, entries in lanes.items():
+        entries.sort(key=lambda item: sort_time(item, "created_at" if key == "waiting" else "at"), reverse=True)
+    activity = {key: entries[0] for key, entries in lanes.items() if entries}
+    for key in ("phone", "owner", "architect", "pulls"):
+        lanes[key] = lanes[key][:5]
+    logs = [entry for entry in local_logs if not project or entry["repo"] == project]
+    for source in selected.values():
+        logs.extend(source.get("logs", []))
+    logs.sort(key=lambda item: sort_time(item, "at"), reverse=True)
+    return {"lanes": lanes, "logs": logs, "project": project,
+            "sources": {repo: {key: source[key] for key in ("status", "as_of") if key in source}
+                        for repo, source in selected.items()},
+            "as_of": min((source["as_of"] for source in selected.values() if source.get("as_of")), default=None),
+            "activity": activity,
+            "projects": {repo: {key: sources.get(repo, {}).get(key) for key in ("open_count", "merged")}
+                         for repo in PROJECTS}}
+
+
+class MissionScreens:
+    def __init__(self, config: dict) -> None:
+        self.lock = Lock()
+        self.action_lock = Lock()
+        self.secret = secrets.token_bytes(32)
+        self.factory = config.get("screens_client_factory", GitHub)
+        self.actions = Path(config.get("actions_path", Path.home() / ".apccs_mission/actions.jsonl"))
+        self.access_path = config.get("termux_access_path")
+        self.sources = {}
+        self.attempt = None
+        self.access = "unknown"
+
+    def issue_session(self, now: datetime) -> str:
+        """Inputs: current time. Outputs: a new signed browser session token. Errors: none."""
+        payload = f"{int(now.timestamp())}.{secrets.token_urlsafe(24)}"
+        return payload + "." + hmac.digest(self.secret, payload.encode(), "sha256").hex()
+
+    def valid_session(self, token: str, now: datetime) -> bool:
+        """Inputs: token and current time. Outputs: whether the signature and age are valid. Errors: none."""
+        if not re.fullmatch(r"[0-9]{1,12}\.[\w-]{32}\.[a-f0-9]{64}", token, re.ASCII):
+            return False
+        payload, signature = token.rsplit(".", 1)
+        age = now.timestamp() - int(payload.partition(".")[0])
+        return 0 <= age < 86400 and hmac.compare_digest(
+            signature, hmac.digest(self.secret, payload.encode(), "sha256").hex())
+
+    def get(self, now: datetime, project: str, force: bool) -> dict:
+        """Inputs: current time, project and refresh flag. Outputs: a filtered screen snapshot.
+        Errors: source failures use cached lanes when available.
+        """
+        with self.lock:
+            if self.attempt is None or (now > self.attempt and (force or now - self.attempt >= REFRESH)):
+                github = self.factory()
+                self.access = github.mode
+
+                def refresh(repo: str) -> dict:
+                    """Inputs: project name. Outputs: live or cached source data.
+                    Errors: repository failures are represented in the source status.
+                    """
+                    try:
+                        source = json.loads(github.clean(json.dumps(collect_screen_repo(github, repo))))
+                        status = source["lanes"].pop("run_problem", None)
+                        source.update(as_of=now.isoformat(), status=status or "live")
+                        return source
+                    except GitHubAccessDenied:
+                        return {"status": "sign-in required" if github.mode == "public" else "access unavailable"}
+                    except (GitHubUnavailable, ValueError, TypeError, KeyError):
+                        return dict(self.sources.get(repo, {}), status="offline")
+
+                with ThreadPoolExecutor(max_workers=len(PROJECTS)) as workers:
+                    self.sources = dict(zip(PROJECTS, workers.map(refresh, PROJECTS)))
+                self.attempt = now
+            actions, action_ok = read_screen_log(self.actions, "Action")
+            access_path = Path(self.access_path) if self.access_path else termux_access_path()
+            access, access_ok = read_screen_log(access_path, "Termux")
+            result = project_snapshot(self.sources, project, actions + access)
+            result.update(access=self.access, log_sources={"Action": action_ok, "Termux": access_ok})
+            return result
+
+    def act(self, action: str, repo: str, number: int, head: str, now: datetime) -> dict:
+        """Inputs: a validated action, pull request, confirmed head and current time.
+        Outputs: the action result after appending an audit row. Errors: CLI and audit failures become HTTP errors.
+        """
+        target = f"{OWNER}/{repo}"
+        base = f"/repos/{target}"
+        record = {"time": now.isoformat(), "repo": repo, "pr": number, "action": action}
+        status, result = 502, "GitHub CLI action failed"
+        with self.action_lock:
+            try:
+                self.actions.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                destination = self.actions if self.actions.exists() else self.actions.parent
+                if (self.actions.is_symlink() or (self.actions.exists() and not self.actions.is_file())
+                        or not os.access(destination, os.W_OK)):
+                    return _blocked(500, "Action log unavailable")
+                try:
+                    github = self.factory()
+                    if github.mode != "cli":
+                        raise GitHubUnavailable
+                    pull = github.get(f"{base}/pulls/{number}")
+                    current_head = (pull.get("head") or {}).get("sha")
+                    if pull.get("state") != "open" or pull.get("draft"):
+                        status, result = 409, "Pull request is no longer ready for approval"
+                    elif current_head != head:
+                        status, result = 409, "Pull request changed. Refresh and review it again"
+                    else:
+                        state = checks(github, base, pull) if action == "merge" else ""
+                        if state in ("Checks failed", "Checks unavailable"):
+                            status, result = 409, state
+                        else:
+                            args = ["gh", "pr", "merge" if action == "merge" else "edit",
+                                    str(number), "--repo", target]
+                            args += (["--squash", "--match-head-commit", head] if action == "merge"
+                                     else ["--add-label", "hold"])
+                            env = dict(github.env, GH_HOST="github.com")
+                            def run_cli(command: list) -> bool:
+                                """Inputs: gh argument list. Outputs: success status.
+                                Errors: OSError or TimeoutExpired when gh cannot finish.
+                                """
+                                return subprocess.run(command, stdin=subprocess.DEVNULL,
+                                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                                      env=env, timeout=25).returncode == 0
+                            success = run_cli(args)
+                            if not success and action == "hold" and run_cli(
+                                    ["gh", "label", "create", "hold", "--repo", target]):
+                                success = run_cli(args)
+                            if success:
+                                status, result = 200, "Merge accepted by GitHub" if action == "merge" else "Held"
+                except (GitHubUnavailable, OSError, subprocess.TimeoutExpired, AttributeError, TypeError):
+                    pass
+                _append_record(self.actions, dict(record, result=result))
+            except (OSError, ValueError):
+                return _blocked(500, "Action log unavailable. Check GitHub before retrying")
+        if status == 200:
+            with self.lock:
+                self.attempt = None
+        return _response(status, {"result": result}, extra={"Cache-Control": "no-store"})
+
+
+_SCREENS_PREVIOUS_REQUEST = handle_mission_request
+_SCREENS_PREVIOUS_RUN = run_mission_server
+
+
+def handle_mission_request(config: dict, request_dict: dict, now: datetime | None = None) -> dict:
+    """Inputs: server configuration, an HTTP request and optional time.
+    Outputs: a screen or legacy response. Errors: invalid requests receive HTTP refusals.
+    """
+    raw = request_dict.get("path") if isinstance(request_dict, dict) else None
+    route = raw.partition("?")[0] if isinstance(raw, str) else None
+    if route not in (SCREENS_PATH, SESSION_PATH, APPROVAL_PATH):
+        response = _SCREENS_PREVIOUS_REQUEST(config, request_dict, now)
+        if route in ("/", "/index.html", "/demo.html"):
+            response["headers"]["X-Frame-Options"] = "DENY"
+        return response
+    headers = request_dict.get("headers")
+    headers = {str(key).casefold(): value for key, value in headers.items()} if isinstance(headers, dict) else {}
+    host = headers.get("host", "")
+    if (request_dict.get("client_ip") != "127.0.0.1" or not isinstance(host, str)
+            or not re.fullmatch(r"(?:localhost|127\.0\.0\.1)(?::[0-9]+)?", host, re.I)
+            or headers.get("origin", f"http://{host}") != f"http://{host}"):
+        return _blocked(403, "Loopback requests only")
+    path, _, query = raw.partition("?")
+    method = "POST" if path == APPROVAL_PATH else "GET"
+    if request_dict.get("method") != method:
+        return _blocked(405, "Method refused", {"Allow": method})
+    screens = config.get("screens") if isinstance(config, dict) else None
+    if screens is None:
+        return _blocked(503, "Mission Control screens are unavailable")
+    try:
+        moment = datetime.now(timezone.utc) if now is None else _parse_time(now, "now")
+        params = parse_qs(query, keep_blank_values=True, max_num_fields=4)
+    except ValueError:
+        return _blocked(400, "Invalid request")
+    if "demo" in params:
+        return _blocked(400, "Demo runs in the browser")
+    no_store = {"Cache-Control": "no-store"}
+    if path == SESSION_PATH:
+        return _response(200, {"token": screens.issue_session(moment)}, extra=no_store)
+    if path == SCREENS_PATH:
+        project = params.get("project", [""])[0]
+        if project and project not in PROJECTS:
+            return _blocked(400, "Unknown project")
+        return _response(200, screens.get(moment, project, params.get("refresh") == ["1"]), extra=no_store)
+    token = headers.get("x-mission-session")
+    if not isinstance(token, str) or not screens.valid_session(token, moment):
+        return _blocked(403, "Mission Control session required")
+    try:
+        body = json.loads(request_dict.get("body", ""))
+    except (TypeError, ValueError):
+        return _blocked(400, "Invalid action")
+    if not isinstance(body, dict):
+        return _blocked(400, "Invalid action")
+    action, repo, number, head = (body.get(key) for key in ("action", "repo", "pr", "head"))
+    if (action not in ("merge", "hold") or repo not in PROJECTS or type(number) is not int
+            or not 0 < number <= 2147483647 or not isinstance(head, str)
+            or not re.fullmatch(r"[a-fA-F0-9]{40,64}", head)):
+        return _blocked(400, "Invalid action")
+    return screens.act(action, repo, number, head, moment)
+
+
+def run_mission_server(config: dict, host: str = "127.0.0.1", port: int = DEFAULT_PORT,
+                       ready_event: threading.Event | None = None) -> None:
+    """Inputs: server configuration, bind address, port and optional ready event.
+    Outputs: a running loopback server. Errors: invalid config or socket setup failures.
+    """
+    if isinstance(config, dict) and config.get("dashboard") is not None and "screens" not in config:
+        config = dict(config, screens=MissionScreens(config))
+    _SCREENS_PREVIOUS_RUN(config, host, port, ready_event)
+
+
+# Bots uses the screens session and action log shared with the approval controls.
+from apccs_mission_bots import (
+    classify_failure, load_workers, recorded_time, route_task,
+    suggest_tasks, worker_status,
+)
+
+BOTS_PATH = "/api/mission/bots"
+BOT_START_PATH = BOTS_PATH + "/start"
+BOT_ROUTE_PATH = BOTS_PATH + "/route"
+BOT_MUSE_PATH = BOTS_PATH + "/muse"
+BOT_WORKFLOW = f"{OWNER}/workflows"
+BOT_RUNS = f"/repos/{BOT_WORKFLOW}/actions/workflows/codex-ci.yml/runs"
+_CODEX_OUT = re.compile(r"^\s*USAGE:\s*Codex OUT\s*·\s*resets\s+(.+)$", re.I | re.M)
+
+
+def _bot_task(issue: dict, kind: str) -> dict:
+    return {"number": issue["number"], "title": issue["title"], "kind": kind}
+
+
+def _bot_queue(github, repo, label):
+    endpoint = f"/repos/{OWNER}/{repo}/issues?state=open&labels={label}&sort=created&direction=asc"
+    return [issue for issue in pages(github, endpoint) if "pull_request" not in issue]
+
+
+class MissionBots:
+    def __init__(self, screens, config):
+        self.screens = screens
+        self.muse_path = Path(config.get("muse_cards_path", screens.actions.with_name("muse_cards.jsonl")))
+        self.workers = load_workers(config.get("workers_path"))
+        self.lock = Lock()
+        self.snapshot = {}
+        self.refreshed = None
+        self.code_decisions = 0
+        self.decisions = 0
+        self.last_start = None
+
+    def collect(self, now: datetime, force: bool = False) -> dict:
+        """Inputs: time and refresh flag. Outputs: a live or cached snapshot. Errors: failed sources are marked."""
+        with self.lock:
+            if self.refreshed is not None and not force and now - self.refreshed < REFRESH:
+                return self.snapshot
+            self.snapshot = self._collect(now)
+            self.refreshed = now
+            return self.snapshot
+
+    def _collect(self, now):
+        github = self.screens.factory()
+        workers = {worker["id"]: dict(worker) for worker in self.workers}
+        codex = workers["codex"]
+        queues, problems, failures, signals = {}, {}, [], []
+        workflow_next = None
+        for lane, repo, label, kind in (
+            ("codex", "apccs", "codex-ci", "code"), ("opencode", "Opencode-", "oc-queue", "research")
+        ):
+            try:
+                issues = _bot_queue(github, repo, label)
+                active = {"taken", "codex-taken", "oc-taken", "in-progress", "in progress",
+                          "pr opened", "pr-opened", "codex-pr-opened", "hold", "blocked"}
+                queues[lane] = [_bot_task(issue, kind) for issue in issues
+                                if not issue.get("assignees") and not labels(issue) & active]
+                if any(labels(issue) & {"taken", "codex-taken", "oc-taken", "in-progress", "in progress"}
+                       for issue in issues):
+                    workers[lane]["status"] = "busy"
+                recent_activity = [timestamp(issue.get("updated_at")) for issue in issues
+                                   if labels(issue) & active and timestamp(issue.get("updated_at"))]
+                if recent_activity and lane != "codex":
+                    workers[lane]["last_used"] = max(recent_activity).isoformat()
+                if lane == "codex":
+                    workflow_next = min((issue["number"] for issue in issues
+                                         if "codex-taken" not in labels(issue)), default=None)
+                    recent = sorted(issues, key=lambda item: sort_time(item, "updated_at"), reverse=True)
+                    for issue in recent[:12]:
+                        if issue.get("comments"):
+                            for comment in pages(github, f"/repos/{OWNER}/apccs/issues/{issue['number']}/comments"):
+                                at = timestamp(comment.get("created_at"))
+                                body = comment.get("body") or ""
+                                if at and _CODEX_OUT.search(body):
+                                    signals.append((at, body))
+                                if at and classify_failure(body or "unknown")["cause"] in ("usage", "sign_in"):
+                                    failures.append(dict(classify_failure(body), title=issue["title"],
+                                                         at=at.isoformat(), repo="apccs"))
+            except (GitHubUnavailable, KeyError, TypeError, ValueError):
+                queues.pop(lane, None)
+                problems[lane] = "Queue unavailable"
+        try:
+            cards = self._muse_cards()
+            suggest_tasks([], {"muse": cards}, now)
+            queues["muse"] = cards
+        except FileNotFoundError:
+            queues["muse"] = []
+        except (OSError, ValueError):
+            problems["muse"] = "Muse cards could not be read"
+
+        try:
+            runs = pages(github, BOT_RUNS, "workflow_runs", limit=8)
+        except GitHubUnavailable:
+            runs = []
+            problems["runs"] = "Codex workflow status unavailable"
+        busy = any(run.get("status") in ("queued", "in_progress", "waiting", "pending", "requested")
+                   for run in runs)
+        completed = [run for run in runs if timestamp(run.get("updated_at")) and run.get("status") == "completed"]
+        if completed:
+            codex["last_used"] = max(timestamp(run["updated_at"]) for run in completed).isoformat()
+        latest_success = max((timestamp(run["updated_at"]) for run in completed
+                              if run.get("conclusion") == "success"), default=None)
+        if signals:
+            at, body = max(signals)
+            if latest_success is None or at >= latest_success:
+                reset = _CODEX_OUT.search(body)[1].strip()
+                until = recorded_time(reset) or timestamp(reset)
+                codex.pop("out_until", None)
+                if until:
+                    codex["out_until"] = until.isoformat()
+                elif reset.casefold() != "unknown":
+                    codex["reset_hint"] = reset[:120]
+                codex["status"] = "out"
+        if worker_status(codex, now) != "out":
+            if busy:
+                codex["status"] = "busy"
+            elif "runs" in problems or "codex" in problems:
+                codex["status"] = "blocked"
+        if "opencode" in problems:
+            workers["opencode"]["status"] = "blocked"
+
+        for run in completed[:5]:
+            conclusion = run.get("conclusion")
+            if conclusion not in ("failure", "timed_out", "startup_failure", "action_required"):
+                continue
+            evidence = [conclusion]
+            try:
+                jobs = pages(github, f"/repos/{BOT_WORKFLOW}/actions/runs/{run['id']}/jobs", "jobs")
+                for job in jobs:
+                    for step in job.get("steps") or []:
+                        if step.get("conclusion") in ("failure", "timed_out"):
+                            evidence.append(f"{step.get('name', '')} {step['conclusion']}")
+            except (GitHubUnavailable, KeyError):
+                pass
+            failure = classify_failure(" ".join(evidence))
+            if failure["cause"] == "unknown" and github.mode == "cli" and type(run.get("id")) is int:
+                try:
+                    detail = subprocess.run(
+                        ["gh", "run", "view", str(run["id"]), "--repo", BOT_WORKFLOW, "--log-failed"],
+                        env=dict(github.env, GH_HOST="github.com"), stdin=subprocess.DEVNULL,
+                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+                        errors="replace", timeout=12, check=False,
+                    )
+                    if detail.returncode == 0:
+                        failure = classify_failure(detail.stdout[-65536:] or "failure")
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
+            failures.append(dict(failure, repo="workflows",
+                                 title=run.get("name") or "Codex CI", at=run["updated_at"]))
+
+        access_path = Path(self.screens.access_path) if self.screens.access_path else termux_access_path()
+        access, _ = read_screen_log(access_path, "Termux")
+        for entry in access:
+            if entry["state"] == "refused":
+                evidence = " ".join(entry["details"]) or "Termux refused"
+                failures.append(dict(classify_failure(evidence), title=entry["title"],
+                                     at=entry["at"], repo=entry["repo"]))
+        with self.screens.lock:
+            logs = [entry for source in self.screens.sources.values() for entry in source.get("logs", [])]
+        for entry in logs:
+            if (entry["source"] == "Workflow run" and entry["repo"] != "workflows"
+                    and entry["state"] in ("failure", "timed_out", "startup_failure", "action_required")):
+                failures.append(dict(classify_failure(" ".join([entry["title"], entry["state"]])),
+                                     title=entry["title"], at=entry["at"], repo=entry["repo"]))
+            if entry["source"] == "Phone job" and entry["state"] in ("Error", "Waiting for you"):
+                failure = classify_failure(" ".join([entry["title"], *entry["details"]]))
+                if entry["state"] == "Error" or failure["cause"] != "unknown":
+                    failures.append(dict(failure, title=entry["title"], at=entry["at"], repo=entry["repo"]))
+        with self.screens.lock:
+            for worker, repo in (("qwen-phone", "workflows"), ("qwen-laptop", "Opencode-")):
+                models = self.screens.sources.get(repo, {}).get("lanes", {}).get("models", [])
+                bench = [entry["at"] for entry in models if timestamp(entry.get("at"))]
+                if bench:
+                    workers[worker]["last_used"] = max(bench, key=timestamp)
+
+        routing = suggest_tasks(list(workers.values()), queues, now)
+        for suggestion in routing["suggestions"]:
+            if suggestion["lane"] == "codex" and suggestion["task"] and suggestion["task"]["number"] != workflow_next:
+                suggestion["task"] = None
+                problems["codex"] = "The workflow's next issue is unavailable for Start"
+        for worker in workers.values():
+            worker["status"] = worker_status(worker, now)
+        failures.sort(key=lambda item: sort_time(item, "at"), reverse=True)
+        result = dict(routing, workers=list(workers.values()), failures=failures[:12],
+                      problems=problems, as_of=now.isoformat())
+        return json.loads(github.clean(json.dumps(result)))
+
+    def route(self, kind: str, now: datetime) -> dict:
+        """Inputs: work kind and time. Outputs: a route and the decision counts. Errors: unknown work kind."""
+        snapshot = self.collect(now)
+        choice = route_task(snapshot["workers"], kind, now)
+        with self.lock:
+            self.decisions += 1
+            self.code_decisions += choice["worker"] is not None
+            return dict(choice, **self.counts())
+
+    def counts(self) -> dict:
+        """Inputs: current server counters. Outputs: routing totals. Errors: none."""
+        return {"code_decisions": self.code_decisions, "decisions": self.decisions}
+
+    def _muse_cards(self) -> list[dict]:
+        return [json.loads(line) for line in self.muse_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+    def add_muse_card(self, body: dict, now: datetime) -> dict:
+        """Inputs: card fields and time. Outputs: an HTTP result. Errors: invalid cards or storage failure."""
+        title = body.get("title")
+        if not isinstance(title, str) or not title.strip() or len(title) > 500:
+            return _blocked(400, "Enter a Muse card of up to 500 characters")
+        with self.lock:
+            try:
+                try:
+                    cards = self._muse_cards()
+                except FileNotFoundError:
+                    cards = []
+                suggest_tasks([], {"muse": cards}, now)
+                number = max((card["number"] for card in cards), default=0) + 1
+                card = {"number": number, "title": TOKEN_PATTERN.sub("[redacted]", title.strip()),
+                        "kind": body.get("kind")}
+                suggest_tasks([], {"muse": [card]}, now)
+            except (OSError, ValueError):
+                return _blocked(400, "Invalid Muse card or card file")
+            try:
+                self.muse_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                _append_record(self.muse_path, card)
+            except (OSError, ValueError):
+                return _blocked(500, "Muse card could not be saved")
+            self.refreshed = None
+        return _response(201, {"result": "Muse card queued"}, extra={"Cache-Control": "no-store"})
+
+    def start(self, number: int, now: datetime) -> dict:
+        """Inputs: a queued issue and time. Outputs: an audited dispatch result. Errors: HTTP refusal or failure."""
+        with self.screens.action_lock:
+            path = self.screens.actions
+            record = dict(time=now.isoformat(), repo="apccs", pr=number, action="start")
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                if path.is_symlink() or (path.exists() and not path.is_file()):
+                    return _blocked(500, "Action log unavailable")
+                _append_record(path, dict(record, result="Start requested"))
+                status, result = self._dispatch(number, now)
+                _append_record(path, dict(record, result=result))
+            except (OSError, ValueError):
+                return _blocked(500, "Action log unavailable. Check GitHub before retrying")
+        return _response(status, {"result": result}, extra={"Cache-Control": "no-store"})
+
+    def _dispatch(self, number, now):
+        if self.last_start and now - self.last_start < REFRESH:
+            return 409, "A Start was just accepted. Check the workflow before retrying."
+        snapshot = self.collect(now, force=True)
+        if "runs" in snapshot["problems"]:
+            return 503, "Workflow status unavailable"
+        task = next((item["task"] for item in snapshot["suggestions"] if item["lane"] == "codex"), None)
+        if not task or task["number"] != number:
+            return 409, "Codex queue or availability changed. Refresh and review the next task."
+        github = self.screens.factory()
+        if github.mode != "cli":
+            return 503, "Sign in to GitHub CLI on the phone"
+        try:
+            reply = subprocess.run(["gh", "workflow", "run", "codex-ci.yml", "--repo", BOT_WORKFLOW,
+                                    "-f", "dry_run=false"], env=dict(github.env, GH_HOST="github.com"),
+                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL, timeout=25, check=False)
+        except subprocess.TimeoutExpired:
+            self.last_start = now
+            return 504, "Start timed out. Check the workflow before retrying."
+        except OSError:
+            return 502, "GitHub CLI could not run"
+        if reply.returncode:
+            return 502, "GitHub CLI rejected Start"
+        self.last_start = now
+        with self.lock:
+            self.snapshot["suggestions"] = [item for item in self.snapshot["suggestions"] if item["lane"] != "codex"]
+        return 200, "Codex workflow dispatch accepted"
+
+
+_BOTS_PREVIOUS_REQUEST = handle_mission_request
+
+
+def handle_mission_request(config: dict, request_dict: dict, now: datetime | None = None) -> dict:
+    """Inputs: request, configuration and optional time. Outputs: an HTTP response. Errors: invalid actions are refused."""
+    raw = request_dict.get("path") if isinstance(request_dict, dict) else None
+    path, _, query = raw.partition("?") if isinstance(raw, str) else ("", "", "")
+    if path not in (BOTS_PATH, BOT_START_PATH, BOT_ROUTE_PATH, BOT_MUSE_PATH):
+        return _BOTS_PREVIOUS_REQUEST(config, request_dict, now)
+    # Use the screens endpoint's loopback, Origin and request-time validation.
+    probe = dict(request_dict, method="GET", path=SESSION_PATH)
+    refusal = _BOTS_PREVIOUS_REQUEST(config, probe, now)
+    if refusal["http_status"] != 200:
+        return refusal
+    method = "GET" if path == BOTS_PATH else "POST"
+    if request_dict.get("method") != method:
+        return _blocked(405, "Method refused", {"Allow": method})
+    if query not in ("", "refresh=1") or (query and path != BOTS_PATH):
+        return _blocked(400, "Invalid request")
+    moment = datetime.now(timezone.utc) if now is None else _parse_time(now, "now")
+    screens = config["screens"]
+    with screens.lock:
+        try:
+            if not hasattr(screens, "bots"):
+                screens.bots = MissionBots(screens, config)
+        except (OSError, ValueError):
+            return _blocked(503, "Worker registry unavailable")
+    bots = screens.bots
+    no_store = {"Cache-Control": "no-store"}
+    if method == "GET":
+        return _response(200, dict(bots.collect(moment, force=bool(query)), **bots.counts()), extra=no_store)
+    token = next((value for key, value in request_dict["headers"].items()
+                  if str(key).casefold() == "x-mission-session"), None)
+    if not isinstance(token, str) or not screens.valid_session(token, moment):
+        return _blocked(403, "Mission Control session required")
+    try:
+        body = json.loads(request_dict.get("body", ""))
+        if not isinstance(body, dict):
+            raise ValueError
+        if path == BOT_ROUTE_PATH and set(body) == {"kind"}:
+            return _response(200, bots.route(body["kind"], moment), extra=no_store)
+        if path == BOT_MUSE_PATH and set(body) == {"title", "kind"}:
+            return bots.add_muse_card(body, moment)
+        if path == BOT_START_PATH and set(body) == {"worker", "number"} and body["worker"] == "codex":
+            number = body["number"]
+            if type(number) is int and 0 < number <= 2147483647:
+                return bots.start(number, moment)
+    except (TypeError, ValueError):
+        pass
+    return _blocked(400, "Invalid Bots action")
