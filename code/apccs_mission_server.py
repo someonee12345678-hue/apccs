@@ -438,3 +438,595 @@ if __name__ == "__main__":
     _settings_path = Path.home() / ".apccs_mission.json"
     _settings = json.loads(_settings_path.read_text(encoding="utf-8"))
     run_mission_server(_settings, port=int(_settings.get("port", DEFAULT_PORT)))
+
+
+# GitHub data and cache for the phone dashboard.
+from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
+import os
+import subprocess
+from tempfile import NamedTemporaryFile
+from threading import Lock
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+OWNER = "someonee12345678-hue"
+REPOS = ("apccs", "uclrcde", "Opencode-", "deepseek-phone-bridge", "workflows")
+REFRESH = timedelta(minutes=5)
+LANES = ("waiting", "builder", "research", "phone", "folder", "models", "owner", "architect", "pulls")
+FAILED = {"error", "failed", "failure", "timed_out", "action_required", "cancelled",
+          "startup_failure", "stale"}
+WAITING = re.compile(
+    r"\b(?:waiting (?:on|for) (?:the )?owner|(?:needs?|awaiting) (?:the )?owner"
+    r"(?:'s approval| approval| input| action)?|owner action required)\b", re.I)
+DIAGNOSTIC = re.compile(r"\b(app_version|provider|model_pick|model_label)\b[`*]*\s*[:=]\s*([^\n]+)", re.I)
+TOKEN_PATTERN = re.compile(r"gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}")
+
+
+class GitHubUnavailable(Exception):
+    """A source failed without exposing credentials or response contents."""
+
+
+class GitHubAccessDenied(GitHubUnavailable):
+    """The source could be private or require different permissions."""
+
+
+class GitHub:
+    def __init__(self):
+        self.token = os.environ.get("APCCS_GITHUB_READ_TOKEN")
+        self.env = {key: value for key, value in os.environ.items()
+                    if key not in {"APCCS_GITHUB_READ_TOKEN", "GH_TOKEN", "GITHUB_TOKEN",
+                                   "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "GH_DEBUG"}}
+        self.env["GH_PROMPT_DISABLED"] = "1"
+        try:
+            self.cli("/user")
+        except GitHubUnavailable:
+            self.mode = "token" if self.token else "public"
+        else:
+            self.mode = "cli"
+
+    def cli(self, endpoint: str) -> dict | list:
+        """Inputs: A relative API endpoint.
+        Outputs: decoded JSON.
+        Errors: unavailable CLI or GitHub reply.
+        """
+        try:
+            reply = subprocess.run(
+                ["gh", "api", "--hostname", "github.com", endpoint],
+                env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                text=True, timeout=12, check=False,
+            )
+            if reply.returncode:
+                if re.search(r"\bHTTP (401|403|404)\b", reply.stderr) and "rate limit" not in reply.stderr.lower():
+                    raise GitHubAccessDenied
+                raise GitHubUnavailable
+            return json.loads(reply.stdout)
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            raise GitHubUnavailable from None
+
+    def get(self, endpoint: str) -> dict | list:
+        """Inputs: A relative API endpoint.
+        Outputs: decoded JSON.
+        Errors: unavailable GitHub reply.
+        """
+        if self.mode == "cli":
+            return self.cli(endpoint)
+        headers = {"Accept": "application/vnd.github+json", "User-Agent": "APCCS-Mission-Control"}
+        request = Request("https://api.github.com" + endpoint, headers=headers)
+        if self.mode == "token":
+            request.add_unredirected_header("Authorization", "Bearer " + self.token)
+        try:
+            with urlopen(request, timeout=12) as reply:
+                return json.load(reply)
+        except HTTPError as error:
+            if error.code in (401, 403, 404) and error.headers.get("X-RateLimit-Remaining") != "0":
+                raise GitHubAccessDenied from None
+            raise GitHubUnavailable from None
+        except (OSError, ValueError):
+            raise GitHubUnavailable from None
+
+    def clean(self, text: str) -> str:
+        """Inputs: Display text.
+        Outputs: text with credential strings removed.
+        Errors: none.
+        """
+        if self.token:
+            text = text.replace(self.token, "[redacted]")
+        return TOKEN_PATTERN.sub("[redacted]", text)
+
+
+def pages(github: GitHub, endpoint: str, key: str | None = None, limit: int | None = None) -> list:
+    """Inputs: GitHub access, endpoint, optional list key and count.
+    Outputs: records.
+    Errors: bad replies.
+    """
+    separator = "&" if "?" in endpoint else "?"
+    size = min(100, limit) if limit else 100
+    number = 1
+    items = []
+    while True:
+        result = github.get(f"{endpoint}{separator}per_page={size}&page={number}")
+        if key and isinstance(result, dict):
+            result = result.get(key)
+        if not isinstance(result, list) or any(not isinstance(item, dict) for item in result):
+            raise GitHubUnavailable
+        items.extend(result)
+        if len(result) < size or (limit and len(items) >= limit):
+            return items[:limit]
+        number += 1
+
+
+def timestamp(value: object) -> datetime | None:
+    """Inputs: An ISO time.
+    Outputs: UTC time or None.
+    Errors: none.
+    """
+    try:
+        parsed = datetime.fromisoformat(value)
+        return parsed.astimezone(timezone.utc) if parsed.tzinfo else None
+    except (TypeError, ValueError):
+        return None
+
+
+def labels(issue: dict) -> set[str]:
+    """Inputs: An issue record.
+    Outputs: lowercase label names.
+    Errors: none for a GitHub issue.
+    """
+    return {label["name"].casefold() for label in issue.get("labels", [])
+            if isinstance(label, dict) and isinstance(label.get("name"), str)}
+
+
+def row(repo: str, item: dict, state: str, details: list | None = None) -> dict:
+    """Inputs: Repository and item metadata.
+    Outputs: a display row.
+    Errors: invalid item ID.
+    """
+    number = item.get("number") or item.get("id")
+    if type(number) is not int or number < 1:
+        raise GitHubUnavailable
+    kind = "pull" if "head" in item or "draft" in item else "issues"
+    if "run_number" in item:
+        kind = "actions/runs"
+    return {"repo": repo, "title": str(item.get("title") or item.get("display_title") or item.get("name") or ""),
+            "path": f"/{OWNER}/{repo}/{kind}/{number}", "number": number,
+            "created_at": item.get("created_at"), "at": item.get("updated_at") or item.get("created_at"),
+            "state": state, "details": details or []}
+
+
+def checks(github: GitHub, base: str, pull: dict) -> str:
+    """Inputs: GitHub access and a pull request.
+    Outputs: a checks summary.
+    Errors: unavailable checks are labelled.
+    """
+    sha = (pull.get("head") or {}).get("sha", "")
+    if not re.fullmatch(r"[a-fA-F0-9]{40,64}", sha):
+        return "Checks unavailable"
+    try:
+        runs = pages(github, f"{base}/commits/{sha}/check-runs", "check_runs")
+        statuses = pages(github, f"{base}/commits/{sha}/statuses")
+    except GitHubUnavailable:
+        return "Checks unavailable"
+    latest = {}
+    for status in statuses:
+        latest.setdefault(status.get("context"), status.get("state"))
+    states = set(latest.values())
+    states.update(run.get("conclusion") or run.get("status") for run in runs)
+    if states & FAILED:
+        return "Checks failed"
+    if states & {"pending", "queued", "in_progress", "requested", "waiting", None}:
+        return "Checks pending"
+    if states & {"success", "neutral", "skipped"}:
+        return "Checks passed"
+    if states:
+        return "Checks unavailable"
+    return "No checks"
+
+
+def builder_state(issue: dict, comments: list, pulls: list) -> str:
+    """Inputs: An issue, its comments and pulls.
+    Outputs: a builder state.
+    Errors: malformed identifiers.
+    """
+    body = "\n".join([str(issue.get("body") or ""), *(str(comment.get("body") or "") for comment in comments)])
+    linked = [pull for pull in pulls if
+              re.search(rf"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+"
+                        rf"(?:{re.escape(OWNER)}/apccs)?#{issue['number']}\b", pull.get("body") or "", re.I)
+              or re.search(rf"/apccs/pull/{pull['number']}\b", body, re.I)
+              or (pull.get("head") or {}).get("ref") == f"codex-ci/{issue['number']}"]
+    issue_labels = labels(issue)
+    if any(pull.get("merged_at") for pull in linked) or issue_labels & {"merged", "codex-merged"}:
+        return "Merged"
+    if any(pull.get("state") == "open" for pull in linked) or issue_labels & {"pr opened", "pr-opened", "codex-pr-opened"}:
+        return "PR opened"
+    if issue.get("state") == "closed":
+        return "Closed"
+    if issue.get("assignees") or issue_labels & {"taken", "codex-taken", "in-progress", "in progress"}:
+        return "Taken"
+    if re.search(r"(?im)^\s*(?:status:\s*)?(?:taken|claimed)\b", body):
+        return "Taken"
+    return "Queued"
+
+
+def phone_result(issue: dict, comments: list) -> tuple[dict, bool, str]:
+    """Inputs: An issue and its comments.
+    Outputs: row, waiting flag and full result.
+    Errors: malformed identifiers.
+    """
+    result, result_time = "", None
+    closed = issue.get("state") == "closed"
+    fallback = ("", None)
+    waiting = bool(WAITING.search(issue.get("title", "") + "\n" + (issue.get("body") or "")))
+    for comment in comments:
+        body = (comment.get("body") or "").strip()
+        if body:
+            comment_time = comment.get("updated_at") or comment.get("created_at")
+            fallback = (body, comment_time)
+            if re.search(r"\b(result|completed|failed|error|bench(?:mark)?|waiting)\b", body, re.I):
+                result, result_time = fallback
+        if WAITING.search(body):
+            waiting = True
+        elif re.search(r"(?im)^\s*(?:status:\s*)?(?:completed|resumed|done|success)\b", body):
+            waiting = False
+    if closed and not result:
+        result, result_time = fallback
+    waiting = waiting and not closed
+    first = result.splitlines()[0] if result else ""
+    state = "Waiting for you" if waiting else ("Closed" if closed else "Open")
+    if re.search(r"\b(failed|failure|error)\b", first, re.I) and not waiting:
+        state = "Error"
+    entry = row("workflows", issue, state, [first] if first else [])
+    if result_time:
+        entry["at"] = max(filter(None, [entry["at"], result_time]))
+    return entry, waiting, result
+
+
+def diagnostics(issue: dict, comments: list) -> dict:
+    """Inputs: A Folder Agent issue and comments.
+    Outputs: a diagnostic row.
+    Errors: malformed identifiers.
+    """
+    fields = {}
+    events = []
+    event_time = None
+    for item in [issue, *comments]:
+        body = item.get("body") or ""
+        fenced = re.search(r"```(?:json)?\s*(\{[\s\S]+?\})\s*```", body, re.I)
+        try:
+            payload = json.loads(fenced.group(1) if fenced else body)
+        except ValueError:
+            payload = {}
+        if not isinstance(payload, dict):
+            payload = {}
+        for name, value in DIAGNOSTIC.findall(body):
+            fields[name.casefold()] = value.strip(" `*")
+        for name in ("app_version", "provider", "model_pick", "model_label"):
+            if name in payload:
+                fields[name] = str(payload[name])
+        reported = payload.get("events", payload.get("last_events", payload.get("last_3_events")))
+        if isinstance(reported, list):
+            events = [event if isinstance(event, str) else json.dumps(event, ensure_ascii=False)
+                      for event in reported[-3:]]
+            event_time = item.get("updated_at") or item.get("created_at")
+        elif body.strip():
+            lines = body.splitlines()
+            for index, line in enumerate(lines):
+                if re.match(r"^\s*#*\s*(?:last (?:3|three) )?events?\s*:", line, re.I):
+                    events = [line.split(":", 1)[1].strip(), *lines[index + 1:]]
+                    events = [event.strip(" -`") for event in events if event.strip(" -`")][-3:]
+                    event_time = item.get("updated_at") or item.get("created_at")
+                    break
+    details = [f"{name} · {fields.get(name, 'Unavailable')}"
+               for name in ("app_version", "provider", "model_pick", "model_label")]
+    details.extend(events)
+    state = "Error" if events and re.search(r"\b(error|failed|failure)\b", events[-1], re.I) else "Reported"
+    entry = row("deepseek-phone-bridge", issue, state, details)
+    if event_time:
+        entry["at"] = event_time
+    return entry
+
+
+def collect_repo(github: GitHub, repo: str) -> dict:
+    """Inputs: GitHub access and repository.
+    Outputs: source-specific lanes.
+    Errors: unavailable or malformed data.
+    """
+    base = f"/repos/{OWNER}/{repo}"
+    lanes = {key: [] for key in LANES}
+
+    def comments(issue: dict) -> list:
+        """Inputs: A GitHub issue.
+        Outputs: its comments.
+        Errors: unavailable or malformed data.
+        """
+        if not issue.get("comments"):
+            return []
+        return pages(github, f"{base}/issues/{issue['number']}/comments")
+
+    pulls = pages(github, f"{base}/pulls?state={'all' if repo in ('apccs', 'Opencode-') else 'open'}")
+    for pull in pulls:
+        open_for_review = pull.get("state") == "open" and not pull.get("draft")
+        if open_for_review or repo == "Opencode-":
+            state = checks(github, base, pull) if open_for_review else (
+                "Merged" if pull.get("merged_at") else "Draft" if pull.get("draft") else "Closed")
+            entry = row(repo, pull, state)
+            if open_for_review:
+                lanes["waiting"].append(entry)
+            if repo == "Opencode-":
+                lanes["research"].append(entry)
+        if pull.get("merged_at"):
+            lanes["owner"].append(dict(row(repo, pull, "Merged"), at=pull["merged_at"]))
+        if open_for_review or repo in ("apccs", "Opencode-"):
+            state = (state if open_for_review else "Merged" if pull.get("merged_at")
+                     else "Draft" if pull.get("draft") else "Closed")
+            lanes["pulls"].append(row(repo, pull, state))
+
+    if repo == "apccs":
+        issues = pages(github, base + "/issues?state=all&labels=codex-ci")
+        for issue in issues:
+            if "pull_request" in issue:
+                continue
+            lanes["builder"].append(row(repo, issue, builder_state(issue, comments(issue), pulls)))
+            lanes["architect"].append(dict(row(repo, issue, "Filed"), at=issue.get("created_at")))
+    elif repo == "Opencode-":
+        issues = pages(github, base + "/issues?state=all")
+        for issue in issues:
+            if "pull_request" in issue:
+                continue
+            if "oc-queue" in labels(issue):
+                lanes["research"].append(row(repo, issue, issue.get("state", "")))
+                lanes["architect"].append(dict(row(repo, issue, "Filed"), at=issue.get("created_at")))
+            if issue.get("title", "").casefold().startswith("laptop qwen4 bench"):
+                saved = comments(issue)
+                body = next((comment.get("body") for comment in reversed(saved) if comment.get("body")),
+                            issue.get("body"))
+                lanes["models"].append(row(repo, issue, issue.get("state", ""), (body or "").splitlines()))
+    elif repo == "workflows":
+        try:
+            runs = pages(github, base + "/actions/workflows/codex-ci.yml/runs", "workflow_runs", limit=5)
+        except GitHubUnavailable as error:
+            lanes["run_problem"] = ("sign-in required" if github.mode == "public" else "access unavailable"
+                                    ) if isinstance(error, GitHubAccessDenied) else "offline"
+        else:
+            lanes["builder"].extend(row(repo, run, run.get("conclusion") or run.get("status", "Unknown"))
+                                    for run in runs)
+        issues = pages(github, base + "/issues?state=all&labels=phone-job&sort=created&direction=desc")
+        for issue in issues:
+            if "pull_request" in issue:
+                continue
+            entry, waiting, result = phone_result(issue, comments(issue))
+            lanes["phone"].append(entry)
+            if waiting:
+                lanes["waiting"].append(entry)
+            if result and re.search(r"\bqwen[ -]?4\b", issue.get("title", "") + "\n" + result, re.I):
+                lanes["models"].append(dict(entry, details=result.splitlines()))
+    elif repo == "deepseek-phone-bridge":
+        issue = github.get(base + "/issues/116")
+        if not isinstance(issue, dict):
+            raise GitHubUnavailable
+        lanes["folder"].append(diagnostics(issue, comments(issue)))
+    return lanes
+
+
+def sort_time(item: dict, field: str) -> datetime:
+    """Inputs: A row and time field.
+    Outputs: sortable UTC time.
+    Errors: none.
+    """
+    return timestamp(item.get(field)) or datetime.min.replace(tzinfo=timezone.utc)
+
+
+def build_dashboard(sources: dict, mode: str) -> dict:
+    """Inputs: Repository results and access mode.
+    Outputs: dashboard JSON data.
+    Errors: malformed rows.
+    """
+    lanes = {key: [] for key in LANES}
+    for source in sources.values():
+        for key in lanes:
+            lanes[key].extend(source.get("lanes", {}).get(key, []))
+    for entries in lanes.values():
+        entries.sort(key=lambda item: sort_time(item, "at"), reverse=True)
+    lanes["waiting"].sort(key=lambda item: sort_time(item, "created_at"), reverse=True)
+    activity = {key: entries[0] for key, entries in lanes.items() if entries}
+    lanes["phone"].sort(key=lambda item: sort_time(item, "created_at"), reverse=True)
+    lanes["phone"] = lanes["phone"][:5]
+    latest_models = [item for repo in ("workflows", "Opencode-")
+                     for item in [row for row in lanes["models"] if row["repo"] == repo][:5]]
+    lanes["models"] = sorted(latest_models, key=lambda item: sort_time(item, "at"), reverse=True)
+    for key in ("owner", "architect", "pulls"):
+        lanes[key] = lanes[key][:5]
+    stamps = [source["as_of"] for source in sources.values() if source.get("as_of")]
+    return {"as_of": min(stamps, default=None), "access": mode,
+            "sources": {repo: {key: value for key, value in source.items() if key != "lanes"}
+                        for repo, source in sources.items()},
+            "lanes": lanes, "activity": activity}
+
+
+class Dashboard:
+    def __init__(self, cache_path, client_factory=GitHub):
+        self.path = Path(cache_path).with_name("mission-v2.json")
+        self.client_factory = client_factory
+        self.lock = Lock()
+        self.attempt = None
+        self.mode = "unknown"
+        try:
+            saved = json.loads(self.path.read_text(encoding="utf-8"))
+            if not isinstance(saved, dict) or not isinstance(saved.get("sources"), dict):
+                raise ValueError
+            self.sources = {repo: source for repo, source in saved["sources"].items()
+                            if repo in REPOS and isinstance(source, dict)
+                            and self.valid_source(source)}
+            self.mode = saved.get("access", "unknown")
+            self.attempt = timestamp(saved.get("attempt"))
+        except (OSError, ValueError):
+            self.sources = {}
+
+    @staticmethod
+    def valid_source(source: dict) -> bool:
+        """Inputs: A cached source.
+        Outputs: whether it has valid lane and timestamp structure.
+        Errors: none.
+        """
+        lanes = source.get("lanes", {})
+        return (isinstance(lanes, dict)
+                and all(key in LANES and isinstance(items, list)
+                        and all(isinstance(item, dict) and isinstance(item.get("repo"), str)
+                                for item in items) for key, items in lanes.items())
+                and (not source.get("as_of") or timestamp(source["as_of"]) is not None))
+
+    def get(self, now: datetime, force: bool = False) -> dict:
+        """Inputs: Current time and refresh flag.
+        Outputs: a dashboard snapshot.
+        Errors: source failures use cache.
+        """
+        with self.lock:
+            if self.attempt and now <= self.attempt:
+                return build_dashboard(self.sources, self.mode)
+            if not force and self.attempt and now - self.attempt < REFRESH:
+                return build_dashboard(self.sources, self.mode)
+            github = self.client_factory()
+            stamp = now.isoformat()
+            self.mode = github.mode
+
+            def refresh(repo: str) -> dict:
+                """Inputs: A repository name.
+                Outputs: lanes or cache with a source status.
+                Errors: none for source failures.
+                """
+                try:
+                    data = collect_repo(github, repo)
+                    run_problem = data.pop("run_problem", None)
+                    cleaned = json.loads(github.clean(json.dumps(data, ensure_ascii=False)))
+                    source = {"as_of": stamp, "status": "live", "lanes": cleaned, "access": github.mode}
+                    if run_problem:
+                        source["run_problem"] = run_problem
+                        previous = self.sources.get(repo, {})
+                        if run_problem == "offline" and previous.get("as_of"):
+                            cleaned["builder"] = previous.get("lanes", {}).get("builder", [])
+                            source["as_of"] = previous["as_of"]
+                    return source
+                except (GitHubUnavailable, KeyError, TypeError, ValueError) as error:
+                    status = ("sign-in required" if github.mode == "public" else "access unavailable"
+                              ) if isinstance(error, GitHubAccessDenied) else "offline"
+                    if status == "sign-in required":
+                        return {"status": status}
+                    return dict(self.sources.get(repo, {}), status=status)
+
+            with ThreadPoolExecutor(max_workers=len(REPOS)) as executor:
+                self.sources = dict(zip(REPOS, executor.map(refresh, REPOS)))
+            self.attempt = now
+            self.cache()
+            return build_dashboard(self.sources, self.mode)
+
+    def cache(self) -> None:
+        """Inputs: The last refresh results.
+        Outputs: a local JSON file.
+        Errors: unwritable storage leaves data in memory.
+        """
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            payload = json.dumps({"sources": self.sources, "access": self.mode,
+                                  "attempt": self.attempt.isoformat()})
+            with NamedTemporaryFile(mode="w", encoding="utf-8", dir=self.path.parent,
+                                    suffix=".json", delete=False) as handle:
+                temporary = Path(handle.name)
+                try:
+                    print(payload, file=handle)
+                    handle.flush()
+                    os.replace(temporary, self.path)
+                finally:
+                    temporary.unlink(missing_ok=True)
+        except OSError:
+            return
+
+
+# The dashboard and the original snapshot have separate cache formats and routes.
+
+_MISSION_V1_REQUEST = handle_mission_request
+DASHBOARD_PATH = "/api/mission/dashboard"
+DASHBOARD_ASSETS = {"demo.html": CONTENT_TYPES["index.html"],
+                    "dashboard.js": CONTENT_TYPES["app.js"]}
+
+
+def handle_mission_request(config: dict, request_dict: dict, now: datetime | None = None) -> dict:
+    """Inputs: server config, a request record and optional request time.
+    Outputs: a dashboard, asset, legacy reply or HTTP refusal. Errors: none for invalid requests.
+    """
+    if not isinstance(request_dict, dict):
+        return _MISSION_V1_REQUEST(config, request_dict, now)
+    path = request_dict.get("path")
+    if not isinstance(path, str) or not path.startswith("/"):
+        return _MISSION_V1_REQUEST(config, request_dict, now)
+    if path in ("/?demo=1", "/index.html?demo=1", "/demo.html?demo=1"):
+        return _MISSION_V1_REQUEST(config, dict(request_dict, path="/"), now)
+    asset = path[1:]
+    if asset not in DASHBOARD_ASSETS and path not in (DASHBOARD_PATH, DASHBOARD_PATH + "?refresh=1"):
+        return _MISSION_V1_REQUEST(config, request_dict, now)
+    problem = _config_problem(config)
+    if problem:
+        return _blocked(500, problem)
+    if str(request_dict.get("method", "")).upper() != "GET":
+        return _blocked(405, "this route only answers GET", {"Allow": "GET"})
+    if asset in DASHBOARD_ASSETS:
+        folder = _web_dir(config)
+        target = folder / asset
+        try:
+            if folder.is_symlink() or target.is_symlink() or target.resolve().parent != folder.resolve():
+                return _blocked(403, "unsafe file")
+            return _response(200, target.read_text(encoding="utf-8"), DASHBOARD_ASSETS[asset])
+        except (OSError, UnicodeError):
+            return _blocked(404, "not found")
+    headers = request_dict.get("headers", {})
+    host = ""
+    if isinstance(headers, dict):
+        host = next((value for key, value in headers.items() if str(key).casefold() == "host"), "")
+    if not isinstance(host, str) or (host and not re.fullmatch(
+            r"(?:127\.0\.0\.1|localhost)(?::[0-9]+)?", host, re.I)):
+        return _blocked(403, "dashboard requires a loopback Host")
+    dashboard = config.get("dashboard")
+    if dashboard is None:
+        return _blocked(503, "dashboard source is unavailable")
+    try:
+        moment = datetime.now(timezone.utc) if now is None else _parse_time(now, "now")
+    except ValueError:
+        return _blocked(400, "now must be a time with a time zone")
+    used = config.get("dashboard_used")
+    if used is not None:
+        used.set()
+    return _response(200, dashboard.get(moment, force=path.endswith("?refresh=1")),
+                     extra={"Cache-Control": "no-store"})
+
+
+def start_mission_dashboard() -> None:
+    """Inputs: optional settings in the home directory. Outputs: a loopback server.
+    Errors: invalid settings and server startup failures.
+    """
+    root = Path(__file__).resolve().parent.parent
+    cache = Path.home() / ".cache" / "apccs"
+    settings = {"repo_root": root, "chain_path": cache / "chain.jsonl",
+                "status_path": cache / "status.jsonl", "github_cache_path": cache / "github.json"}
+    settings_path = Path.home() / ".apccs_mission.json"
+    if settings_path.is_file():
+        settings.update(json.loads(settings_path.read_text(encoding="utf-8")))
+    dashboard = Dashboard(settings["github_cache_path"])
+    settings["dashboard"] = dashboard
+    stopped = threading.Event()
+    used = threading.Event()
+    settings["dashboard_used"] = used
+
+    def refresh_dashboard() -> None:
+        """Inputs: dashboard and events. Outputs: periodic cache refreshes after the first live view.
+        Errors: handled by the cache.
+        """
+        used.wait()
+        while not stopped.wait(REFRESH.total_seconds()):
+            dashboard.get(datetime.now(timezone.utc))
+
+    refresher = threading.Thread(target=refresh_dashboard, name="mission-dashboard-refresh", daemon=True)
+    refresher.start()
+    try:
+        run_mission_server(settings, port=int(settings.get("port", DEFAULT_PORT)))
+    finally:
+        stopped.set()
+        used.set()

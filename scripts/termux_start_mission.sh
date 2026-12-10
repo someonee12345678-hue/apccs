@@ -1,9 +1,9 @@
 #!/bin/sh
 # Start Mission Control on the Owner's phone (Termux). Run it from the apccs folder:
 #   sh scripts/termux_start_mission.sh
-# It keeps the screen's server running on 127.0.0.1 only, pulls the newest files every 60 seconds
-# and, when a read-only GitHub token is saved in ~/.apccs_env, refreshes the GitHub cache.
-# The token is only ever read from the environment: this script never prints, logs or saves it.
+# The dashboard server listens on 127.0.0.1 and reads GitHub through the signed-in CLI.
+# Pass --legacy to run the original snapshot updater instead.
+# The token is read from the environment. The script does not print, log or save it.
 # Settings (paths) come from ~/.apccs_mission.json, the same file the server reads.
 
 REPO_DIR=$(cd "$(dirname "$0")/.." && pwd)
@@ -18,6 +18,11 @@ fi
 
 if [ -f "$HOME/.apccs_env" ]; then
   . "$HOME/.apccs_env"
+fi
+
+if [ "${1:-}" != "--legacy" ]; then
+  export APCCS_GITHUB_READ_TOKEN
+  PYTHONPATH="$REPO_DIR/code" exec python3 -c 'from apccs_mission_server import start_mission_dashboard; start_mission_dashboard()'
 fi
 
 python3 code/apccs_mission_server.py &
