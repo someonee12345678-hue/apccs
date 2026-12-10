@@ -27,4 +27,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           FIXIT_READ_TOKEN: ${{ secrets.FIXIT_READ_TOKEN }}
           APCCS_PROFILE: ${{ vars.APCCS_PROFILE || 'owner' }}
-        run: python3 code/apccs2_fixit.py --scheduled
+        run: python3 code/apccs2_fixit_loop.py --scheduled
