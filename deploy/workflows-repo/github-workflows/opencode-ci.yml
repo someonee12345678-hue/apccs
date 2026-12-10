@@ -1,0 +1,49 @@
+name: OpenCode CI
+'on':
+  schedule:
+    - cron: '30 */3 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Pick an issue and show what would happen
+        type: boolean
+        default: true
+  pull_request:
+
+permissions:
+  contents: read
+concurrency:
+  group: opencode-ci
+  cancel-in-progress: false
+
+# Free-tier models checked on 2026-12-10. Change model IDs here.
+env:
+  NVIDIA_MODEL: qwen/qwen3-coder-480b-a35b-instruct
+  SAMBANOVA_MODEL: gpt-oss-120b
+  GROQ_MODEL: openai/gpt-oss-120b
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      DRY_RUN: ${{ github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.dry_run) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # PR previews execute the trusted base revision of the runner.
+          ref: ${{ github.event.pull_request.base.sha || github.sha }}
+          persist-credentials: false
+      - name: Pick and preview a queued issue
+        if: env.DRY_RUN == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.BUILDER_TOKEN }}
+        run: python3 opencode_ci.py
+      - name: Build and publish a draft
+        if: env.DRY_RUN == 'false'
+        env:
+          GH_TOKEN: ${{ secrets.BUILDER_TOKEN }}
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+          SAMBANOVA_API_KEY: ${{ secrets.SAMBANOVA_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+        run: python3 opencode_ci.py
