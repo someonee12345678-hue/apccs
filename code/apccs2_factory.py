@@ -146,6 +146,8 @@ def load_spec(repo_dir: Path) -> dict:
         spec = json.loads(path.read_text(encoding="utf-8"))
     except json.JSONDecodeError as error:
         raise ValueError(f"{SPEC_NAME} is not valid JSON: {error}") from error
+    if not isinstance(spec, dict):
+        raise ValueError(f"{SPEC_NAME} must be a JSON object")
     image = spec.get("image")
     if not isinstance(image, dict) or not isinstance(image.get("dockerfile"), str):
         raise ValueError("factory.json needs image.dockerfile")

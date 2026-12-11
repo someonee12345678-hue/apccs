@@ -88,7 +88,8 @@ class FactoryBatchFac1Tests(unittest.TestCase):
                      {"image": _SPEC["image"], "steps": []},
                      {"image": _SPEC["image"], "steps": [{"name": "x", "run": "make"}]},
                      {"image": {"dockerfile": "../outside"}, "steps": _SPEC["steps"]},
-                     {**_SPEC, "mounts": [{"env": "ANDROID_HOME", "target": "relative"}]}]
+                     {**_SPEC, "mounts": [{"env": "ANDROID_HOME", "target": "relative"}]},
+                     [], None]
         for spec in bad_specs:
             _save_spec(repo, spec)
             with self.subTest(spec=spec), self.assertRaises(ValueError):
