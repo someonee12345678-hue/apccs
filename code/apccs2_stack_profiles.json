@@ -1,0 +1,306 @@
+{
+  "python": {
+    "files": [
+      "*.py",
+      "pyproject.toml",
+      "requirements*.txt",
+      "uv.lock",
+      "poetry.lock",
+      "Pipfile*",
+      "pytest.ini"
+    ],
+    "manifests": [
+      "pyproject.toml",
+      "requirements*.txt",
+      "uv.lock",
+      "poetry.lock",
+      "Pipfile*"
+    ],
+    "build": "python3 -m compileall -q .",
+    "test": "python3 -m unittest discover",
+    "lint": "ruff check .",
+    "format": "ruff format .",
+    "format_check": "ruff format --check .",
+    "runs_on": [
+      "phone (Termux)",
+      "laptop",
+      "GitHub Actions"
+    ],
+    "tools": {
+      "Python 3": "PSF-2.0",
+      "Ruff": "MIT"
+    },
+    "network": "Offline with tools and Python dependencies already installed.",
+    "variants": [
+      {
+        "files": [
+          "pytest.ini"
+        ],
+        "overrides": {
+          "test": "python3 -m pytest",
+          "tools": {
+            "Python 3": "PSF-2.0",
+            "Ruff": "MIT",
+            "pytest": "MIT"
+          }
+        }
+      }
+    ],
+    "roots": [
+      "pyproject.toml"
+    ]
+  },
+  "node": {
+    "files": [
+      "package.json",
+      "*.ts",
+      "*.tsx",
+      "*.mjs",
+      "*.cjs",
+      "tsconfig*.json",
+      "pnpm-lock.yaml",
+      "yarn.lock",
+      "package-lock.json"
+    ],
+    "manifests": [
+      "package.json",
+      "package-lock.json",
+      "npm-shrinkwrap.json",
+      "pnpm-lock.yaml",
+      "yarn.lock",
+      "tsconfig*.json"
+    ],
+    "build": "npm run --if-present build",
+    "test": "npm test",
+    "lint": "npm run lint",
+    "format": "npm run format",
+    "format_check": "npm run format:check",
+    "runs_on": [
+      "phone (Termux, subject to native dependencies)",
+      "laptop",
+      "GitHub Actions"
+    ],
+    "tools": {
+      "Node.js": "MIT and bundled third-party licences",
+      "npm CLI": "Artistic-2.0"
+    },
+    "network": "Registry access for install unless the cache is complete. Commands assume npm scripts in package.json.",
+    "variants": [
+      {
+        "files": [
+          "pnpm-lock.yaml"
+        ],
+        "overrides": {
+          "build": "pnpm run build",
+          "test": "pnpm test",
+          "lint": "pnpm run lint",
+          "format": "pnpm run format",
+          "format_check": "pnpm run format:check",
+          "tools": {
+            "Node.js": "MIT and bundled third-party licences",
+            "pnpm": "MIT"
+          },
+          "network": "Dependency installation needs registry access unless cached. pnpm install --frozen-lockfile"
+        }
+      },
+      {
+        "files": [
+          "yarn.lock"
+        ],
+        "overrides": {
+          "build": "yarn run build",
+          "test": "yarn test",
+          "lint": "yarn run lint",
+          "format": "yarn run format",
+          "format_check": "yarn run format:check",
+          "tools": {
+            "Node.js": "MIT and bundled third-party licences",
+            "yarn": "BSD-2-Clause"
+          },
+          "network": "Dependency installation needs registry access unless cached. Use the project's pinned Yarn version and lockfile."
+        }
+      }
+    ],
+    "roots": [
+      "package.json"
+    ]
+  },
+  "web": {
+    "files": [
+      "*.html",
+      "*.htm",
+      "*.css"
+    ],
+    "manifests": [
+      "*.webmanifest"
+    ],
+    "build": "test -n \"$(find . \\( -name '*.html' -o -name '*.htm' -o -name '*.css' \\) -print -quit)\"",
+    "test": "html-validate '**/*.{html,htm}'",
+    "lint": "prettier --check '**/*.{html,htm,css}'",
+    "format": "prettier --write '**/*.{html,htm,css}'",
+    "format_check": "prettier --check '**/*.{html,htm,css}'",
+    "runs_on": [
+      "phone (Termux)",
+      "laptop",
+      "GitHub Actions"
+    ],
+    "tools": {
+      "html-validate": "MIT",
+      "Prettier": "MIT"
+    },
+    "network": "Offline once tools are installed. Browser acceptance may require a local server."
+  },
+  "roblox": {
+    "files": [
+      "*.luau",
+      "*.lua",
+      "*.project.json"
+    ],
+    "manifests": [
+      "*.project.json",
+      "wally.toml",
+      "wally.lock",
+      "aftman.toml",
+      "rokit.toml",
+      "selene.toml"
+    ],
+    "build": "rojo build -o build.rbxlx",
+    "test": "python3 acceptance/check_luau.py",
+    "lint": "selene .",
+    "format": "stylua --syntax Luau .",
+    "format_check": "stylua --check --syntax Luau .",
+    "runs_on": [
+      "phone (Termux with compatible binaries)",
+      "laptop",
+      "GitHub Actions"
+    ],
+    "tools": {
+      "Rojo": "MPL-2.0",
+      "Selene": "MPL-2.0",
+      "StyLua": "MPL-2.0",
+      "Python 3": "PSF-2.0"
+    },
+    "network": "Offline with supplied tools, Roblox definitions and vendored packages. Live Studio checks require a compatible laptop.",
+    "roots": [
+      "*.project.json"
+    ]
+  },
+  "android": {
+    "files": [
+      "*.kt",
+      "*.java",
+      "build.gradle*",
+      "settings.gradle*",
+      "AndroidManifest.xml",
+      "pom.xml"
+    ],
+    "manifests": [
+      "build.gradle*",
+      "settings.gradle*",
+      "gradle.properties",
+      "gradle-wrapper.properties",
+      "*.versions.toml",
+      "gradle.lockfile",
+      "pom.xml"
+    ],
+    "build": "./gradlew assemble",
+    "test": "./gradlew test",
+    "lint": "./gradlew check",
+    "format": "./gradlew spotlessApply",
+    "format_check": "./gradlew spotlessCheck",
+    "runs_on": [
+      "laptop",
+      "GitHub Actions"
+    ],
+    "tools": {
+      "Gradle": "Apache-2.0",
+      "OpenJDK": "GPL-2.0-only with Classpath Exception",
+      "Android SDK (Android projects)": "Android SDK Licence Agreement",
+      "Spotless": "Apache-2.0"
+    },
+    "network": "Gradle distribution, plugins, dependencies and Android SDK may need downloads. Commands assume a Gradle wrapper and configured formatting plugin.",
+    "variants": [
+      {
+        "files": [
+          "pom.xml"
+        ],
+        "unless": [
+          "build.gradle*",
+          "settings.gradle*"
+        ],
+        "overrides": {
+          "build": "mvn -B package -DskipTests",
+          "test": "mvn -B test",
+          "lint": "mvn -B verify",
+          "format": "mvn -B spotless:apply",
+          "format_check": "mvn -B spotless:check",
+          "tools": {
+            "Maven": "Apache-2.0",
+            "OpenJDK": "GPL-2.0-only with Classpath Exception",
+            "Spotless": "Apache-2.0"
+          },
+          "network": "Maven plugins and dependencies may need repository access. Formatting assumes Spotless is configured."
+        }
+      }
+    ],
+    "roots": [
+      "settings.gradle*",
+      "pom.xml"
+    ]
+  },
+  "shell": {
+    "files": [
+      "*.sh",
+      "*.bash",
+      "*.bats"
+    ],
+    "manifests": [
+      ".shellcheckrc",
+      ".editorconfig"
+    ],
+    "build": "find . \\( -name '*.sh' -o -name '*.bash' \\) -exec sh -c 'for source do bash -n \"$source\" || exit; done' sh {} +",
+    "test": "bats tests",
+    "lint": "find . \\( -name '*.sh' -o -name '*.bash' \\) -exec shellcheck {} +",
+    "format": "shfmt -w .",
+    "format_check": "shfmt -d .",
+    "runs_on": [
+      "phone (Termux)",
+      "laptop",
+      "GitHub Actions"
+    ],
+    "tools": {
+      "Bash": "GPL-3.0-or-later",
+      "Bats-core": "MIT",
+      "ShellCheck": "GPL-3.0-or-later",
+      "shfmt": "BSD-3-Clause"
+    },
+    "network": "Offline with tools installed. Tests assume a Bats suite in tests/."
+  },
+  "markdown": {
+    "files": [
+      "*.md",
+      "*.markdown"
+    ],
+    "manifests": [
+      ".markdownlint.json",
+      ".markdownlint-cli2.yaml",
+      ".prettierrc*"
+    ],
+    "fallback": true,
+    "build": "test -n \"$(find . \\( -name '*.md' -o -name '*.markdown' \\) -print -quit)\"",
+    "test": "markdownlint-cli2 '**/*.{md,markdown}'",
+    "lint": "markdownlint-cli2 '**/*.{md,markdown}'",
+    "format": "prettier --write '**/*.{md,markdown}'",
+    "format_check": "prettier --check '**/*.{md,markdown}'",
+    "runs_on": [
+      "phone (Termux)",
+      "laptop",
+      "GitHub Actions"
+    ],
+    "tools": {
+      "markdownlint-cli2": "MIT",
+      "Prettier": "MIT"
+    },
+    "network": "Offline once tools are installed. No remote link checking."
+  }
+}

@@ -2188,3 +2188,192 @@ class MissionFixit(MissionFixit):
         Errors: invalid ledger or profile configuration raises.
         """
         return dict(fixit_v2_snapshot(self.data, now, self.profile, self.settings), problem=self.problem)
+
+
+from apccs2_intake_chat import IntakeChat
+import apccs2_intake_projects as intake_projects
+
+_INTAKE_PREVIOUS_REQUEST = handle_mission_request
+_INTAKE_CHAT = IntakeChat()
+INTAKE_PATH = "/api/mission/projects"
+
+
+def handle_mission_request(config: dict, request_dict: dict, now: datetime | None = None) -> dict:
+    """Inputs: Mission Control config, request and time.
+    Outputs: Project list or intake response. Errors: HTTP error for invalid requests.
+    """
+    if not isinstance(request_dict, dict) or request_dict.get("path") != INTAKE_PATH:
+        return _INTAKE_PREVIOUS_REQUEST(config, request_dict, now)
+    probe = _INTAKE_PREVIOUS_REQUEST(config, dict(request_dict, method="GET", path=SESSION_PATH), now)
+    if probe["http_status"] != 200:
+        return probe
+    profile = _active_profile(config)
+    projects = intake_projects.Projects(config.get("intake_root", Path(__file__).resolve().parent.parent))
+    method = request_dict.get("method")
+    moment = datetime.now(timezone.utc) if now is None else _parse_time(now, "now")
+    no_store = {"Cache-Control": "no-store"}
+    try:
+        if method == "GET":
+            result = {"projects": projects.list(profile), "profile": profile}
+            if profile == "kid":
+                approved = kid_model_pairs(config.get("kid_models_path", DEFAULT_MODELS),
+                                           config.get("kid_model_policy_path", DEFAULT_POLICY))
+                result["models"] = [{"route": route, "model": model} for route, model in sorted(approved)]
+            return _response(200, result, extra=no_store)
+        if method != "POST":
+            return _blocked(405, "Method refused", {"Allow": "GET, POST"})
+        token = next((value for key, value in request_dict["headers"].items()
+                      if str(key).casefold() == "x-mission-session"), None)
+        if not isinstance(token, str) or not config["screens"].valid_session(token, moment):
+            return _blocked(403, "Mission Control session required")
+        body = json.loads(request_dict.get("body", ""))
+        chat = config.get("intake_chat", _INTAKE_CHAT)
+        return _response(200, chat.respond(projects, token, profile, body, moment,
+                                           config.get("intake_second_opinion")), extra=no_store)
+    except PermissionError as error:
+        return _response(403, {"error": str(error)}, extra=no_store)
+    except (TypeError, ValueError) as error:
+        return _response(400, {"error": str(error)}, extra=no_store)
+    except OSError:
+        return _response(503, {"error": "Projects are unavailable right now."}, extra=no_store)
+
+
+_PROJECT_REQUEST = handle_mission_request
+
+
+def handle_mission_request(config: dict, request_dict: dict, now: datetime | None = None) -> dict:
+    """Inputs: Mission Control config, request and time.
+    Outputs: Existing response with project failures on Fix-it.
+    Errors: Project I/O errors leave the existing response available.
+    """
+    response = _PROJECT_REQUEST(config, request_dict, now)
+    if (not isinstance(request_dict, dict) or request_dict.get("path") != FIXIT_PATH
+            or request_dict.get("method") != "GET" or response["http_status"] not in {200, 503}):
+        return response
+    projects = intake_projects.Projects(config.get("intake_root", Path(__file__).resolve().parent.parent))
+    moment = datetime.now(timezone.utc) if now is None else _parse_time(now, "now")
+    profile = _active_profile(config)
+    try:
+        cards = projects.failures(profile, moment)
+    except (OSError, ValueError):
+        return response
+    if not cards:
+        return response
+    data = (response["body"] if response["http_status"] == 200
+            else fixit.snapshot(fixit.new_ledger(), moment, profile, fixit.registry()))
+    data["failures"] = sorted([*data["failures"], *cards], key=lambda card: card["at"], reverse=True)
+    return _response(200, data, extra={"Cache-Control": "no-store"})
+
+
+from apccs2_intake_ci import daily_cards
+from apccs2_kid_budget import workspace_budget as kid_workspace_budget
+from apccs2_kid_models import DEFAULT_MODELS, DEFAULT_POLICY, kid_model_pairs
+from apccs2_project_updates import PICTURE_TYPES, latest_picture, accept_shared_picture
+import base64
+
+_KID_PROJECT_REQUEST = handle_mission_request
+_KID_BUDGET_PATH = "/api/mission/kid-budget"
+_KID_MEDIA_PATH = "/api/mission/project-picture"
+
+
+def handle_mission_request(config: dict, request_dict: dict, now: datetime | None = None) -> dict:
+    """Inputs: Server configuration, Mission Control request and time.
+    Outputs: Monthly budget status, daily summary, image bytes or upload receipt.
+    Errors: Invalid requests receive an HTTP error.
+    """
+    if not isinstance(request_dict, dict):
+        return _KID_PROJECT_REQUEST(config, request_dict, now)
+    path = request_dict.get("path")
+    route = path.partition("?")[0] if isinstance(path, str) else None
+    if route in {SCREENS_PATH, DASHBOARD_PATH} and _active_profile(config) == "kid":
+        response = _KID_PROJECT_REQUEST(config, request_dict, now)
+        if response["http_status"] != 200:
+            return response
+        data = response["body"]
+        # These feeds contain unstructured model names and provider diagnostics.
+        hidden = {"models", "phone"}
+        lanes = {name: [] if name in hidden else rows for name, rows in data["lanes"].items()}
+        activity = {name: row for name, row in data["activity"].items() if name not in hidden}
+        filtered = dict(data, lanes=lanes, activity=activity)
+        if "logs" in data:
+            filtered["logs"] = [row for row in data["logs"] if row.get("source") not in {"Phone job", "Termux"}
+                                and row.get("repo") != "Opencode-"]
+        return dict(response, body=filtered)
+    if not isinstance(path, str) or (path != _KID_BUDGET_PATH
+                                    and not path.startswith(_KID_MEDIA_PATH + "/")):
+        return _KID_PROJECT_REQUEST(config, request_dict, now)
+    probe = _INTAKE_PREVIOUS_REQUEST(config, dict(request_dict, method="GET", path=SESSION_PATH), now)
+    if probe["http_status"] != 200:
+        return probe
+    profile = _active_profile(config)
+    root = config.get("intake_root", Path(__file__).resolve().parent.parent)
+    method = request_dict.get("method")
+    moment = datetime.now(timezone.utc) if now is None else _parse_time(now, "now")
+    no_store = {"Cache-Control": "no-store"}
+    if method not in {"GET", "POST"}:
+        return _blocked(405, "Method refused", {"Allow": "GET, POST"})
+    if method == "POST":
+        token = next((value for key, value in request_dict["headers"].items()
+                      if str(key).casefold() == "x-mission-session"), None)
+        if not isinstance(token, str) or not config["screens"].valid_session(token, moment):
+            return _blocked(403, "Mission Control session required")
+    try:
+        if path == _KID_BUDGET_PATH:
+            budget = kid_workspace_budget(root)
+            result = budget.add_more(moment.date(), profile) if method == "POST" else budget.status(
+                moment.date(), profile)
+            if method == "GET" and profile == "owner":
+                result["daily_summary"] = daily_cards(intake_projects.Projects(root), moment.date(), result["used"])
+            return _response(200, result, extra=no_store)
+        slug = path.removeprefix(_KID_MEDIA_PATH + "/")
+        projects = intake_projects.Projects(root)
+        with intake_projects.LOCK:
+            state = projects.state(slug)
+            if profile not in {"owner", state["profile"]}:
+                raise PermissionError("This project is private.")
+            if state["profile"] != "kid":
+                raise ValueError("Picture updates are available for kid projects.")
+            project = projects.path(slug)
+            if method == "POST":
+                if state.get("stack") not in {"game", "roblox"}:
+                    raise ValueError("Share a picture for a game project.")
+                data = base64.b64decode(request_dict.get("body", ""), validate=True)
+                accept_shared_picture(project, data)
+                return _response(200, {"saved": True}, extra=no_store)
+            picture = latest_picture(project)
+            if picture is None:
+                return _blocked(404, "No project picture yet")
+            return _response(200, picture.read_bytes(), content_type=PICTURE_TYPES[picture.suffix],
+                             extra=dict(no_store, **{"X-Content-Type-Options": "nosniff"}))
+    except PermissionError as error:
+        return _response(403, {"error": str(error)}, extra=no_store)
+    except (TypeError, ValueError) as error:
+        return _response(400, {"error": str(error)}, extra=no_store)
+    except OSError:
+        return _blocked(503, "Project updates are unavailable")
+
+
+_KID_PREVIOUS_ANSWER = _answer_request
+
+
+def _answer_request(handler: BaseHTTPRequestHandler, config: dict) -> None:
+    """Inputs: HTTP handler and Mission Control config.
+    Outputs: Response for the request, including authenticated picture uploads.
+    Errors: Invalid headers or authorization receive an HTTP refusal.
+    """
+    if handler.command != "POST" or not handler.path.startswith(_KID_MEDIA_PATH + "/"):
+        return _KID_PREVIOUS_ANSWER(handler, config)
+    headers = dict(handler.headers.items())
+    request = {"path": handler.path, "method": handler.command,
+               "client_ip": handler.client_address[0], "headers": headers}
+    probe = _INTAKE_PREVIOUS_REQUEST(config, dict(request, method="GET", path=SESSION_PATH))
+    if probe["http_status"] != 200:
+        return _send_response(handler, probe)
+    token = handler.headers.get("X-Mission-Session")
+    if not token or not config["screens"].valid_session(token, datetime.now(timezone.utc)):
+        return _send_response(handler, _blocked(403, "Mission Control session required"))
+    length = handler.headers.get("Content-Length", "")
+    if not length.isascii() or not length.isdecimal() or len(length) > 7 or int(length) > 6_666_668:
+        return _send_response(handler, _blocked(413, "Choose a picture under 5 MB"))
+    request["body"] = handler.rfile.read(int(length)).decode("ascii", "replace")
+    _send_response(handler, handle_mission_request(config, request))
