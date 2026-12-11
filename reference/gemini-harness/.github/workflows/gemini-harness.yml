@@ -1,0 +1,46 @@
+# Runs queued jobs once a day, just after Google's quota reset (midnight Pacific = 08:00 UTC in winter).
+# Needs one repository secret: GEMINI_API_KEY. Use a PRIVATE repository: the ledger and results are committed back.
+# GitHub Free: public repos run free; private repos get a monthly included amount and are BLOCKED, not charged,
+# when it runs out if no payment method is on file.
+name: gemini-harness
+on:
+  schedule:
+    - cron: "15 9 * * *"
+  workflow_dispatch: {}
+permissions:
+  contents: write
+concurrency:
+  group: gemini-harness      # one runner at a time: the limiter's minute windows live in one process
+  cancel-in-progress: false
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r gemini-harness/requirements.txt
+      - name: Offline tests
+        working-directory: gemini-harness
+        run: python tests/test_harness.py
+      - name: Run job inbox
+        working-directory: gemini-harness
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          set +e
+          python -m harness run jobs/inbox
+          code=$?
+          python -m harness status > runs/status.json
+          echo "harness exit code $code (0 ok, 2 review, 3 quota, 4 stop)"
+          exit 0
+      - name: Commit ledger and results
+        run: |
+          git config user.name "gemini-harness-bot"
+          git config user.email "actions@users.noreply.github.com"
+          git add gemini-harness/runs gemini-harness/jobs
+          git diff --cached --quiet || git commit -m "harness: daily run $(date -u +%F)"
+          git push

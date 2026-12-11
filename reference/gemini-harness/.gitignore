@@ -1,0 +1,5 @@
+__pycache__/
+*.pyc
+.env
+# The ledger and results are committed on purpose (private repo only). Uncomment to keep them out:
+# runs/

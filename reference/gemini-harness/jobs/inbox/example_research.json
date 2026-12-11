@@ -1,0 +1,11 @@
+{
+  "type": "research",
+  "question": "In British Columbia, how much notice must a tenant give to end a month-to-month tenancy, and what form does the notice have to take?",
+  "source_urls": [
+    "https://www2.gov.bc.ca/gov/content/housing-tenancy/residential-tenancies/ending-a-tenancy/tenant-notice",
+    "https://www.bclaws.gov.bc.ca/civix/document/id/lc/statreg/02078_01"
+  ],
+  "use_search": false,
+  "data_class": "public",
+  "support_check": true
+}

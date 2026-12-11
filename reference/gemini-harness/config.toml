@@ -1,0 +1,134 @@
+# Gemini research harness - configuration
+# Every Gemini fact the harness depends on lives here, so a change at Google is one edit.
+# Figures checked 2026-12-11 against ai.google.dev (see docs/SOURCES.md). Re-check in AI Studio:
+# Google says the limits shown there for YOUR project are the real ones.
+
+[harness]
+# "free" or "paid". Decides which limits apply and whether private data may be sent.
+tier = "free"
+ledger_path = "runs/ledger.sqlite"
+results_dir = "runs/results"
+# Hard stop on estimated spend per Pacific day (paid tier). 0 = no paid spend allowed at all.
+daily_budget_usd = 0.50
+# Per-request timeout. Large prompts need more (Google's fix for 504 is a longer timeout).
+timeout_s = 180
+# Attempts per model before moving down the fallback chain.
+max_attempts_per_model = 4
+# Backoff: delay = min(max_delay, base * 2**attempt) * random(0.5, 1.0)  ("full jitter")
+backoff_base_s = 2.0
+backoff_max_s = 60.0
+# After this many 503 "overloaded" answers in a row, skip to the next model instead of waiting.
+overload_switch_after = 2
+# Schema repair passes before giving up on a model.
+max_repair_passes = 2
+# Free tier: Google uses prompts and answers to improve its products, and stores
+# Interactions for 1 day. Private data (case files, names, client facts) is never sent on free.
+allow_private_on_free = false
+# Store requests server-side (Interactions API default is true). Keep false for legal data.
+store = false
+# Pacific time: Google resets daily quotas at midnight Pacific.
+quota_timezone = "America/Los_Angeles"
+
+# Fallback chains: first model is tried first. A model with no allowance on the current tier is skipped.
+[chains]
+research = ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"]
+bulk     = ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.8-flash"]
+deep     = ["gemini-4-argon", "gemini-3.1-pro-preview", "gemini-3.8-flash"]
+verify   = ["gemini-3.5-flash-lite", "gemini-3.6-flash"]
+
+# ---------------------------------------------------------------- models
+# max_input/max_output: tokens. Output INCLUDES thinking tokens.
+# sampling_params: false = do not send temperature/top_p/top_k (3.6+ and 4 ignore them; future 400s).
+# price_*: USD per 1M tokens, standard (non-batch) paid rate. Thinking tokens bill as output.
+# limits.<tier>: rpm, tpm (input tokens/min), rpd. 0 = no allowance on that tier.
+# search_on_<tier>: Google Search grounding allowed on that tier.
+
+[models."gemini-3.8-flash"]
+max_input = 1048576
+max_output = 65536
+sampling_params = false
+thinking_levels = ["low", "medium", "high"]
+default_thinking = "medium"
+price_in = 0.75      # 1.50 from 2027-01-01
+price_out = 3.75     # 7.50 from 2027-01-01
+search_on_free = false
+search_on_paid = true
+limits.free = { rpm = 5, tpm = 250000, rpd = 20 }
+limits.paid = { rpm = 1000, tpm = 2000000, rpd = 10000 }
+
+[models."gemini-3.6-flash"]
+max_input = 1048576
+max_output = 65536
+sampling_params = false
+thinking_levels = ["minimal", "low", "medium", "high"]
+default_thinking = "medium"
+price_in = 0.75
+price_out = 3.75
+search_on_free = false
+search_on_paid = true
+limits.free = { rpm = 5, tpm = 250000, rpd = 20 }
+limits.paid = { rpm = 1000, tpm = 2000000, rpd = 10000 }   # placeholder: Google does not publish this; read AI Studio
+
+[models."gemini-3.5-flash-lite"]
+max_input = 1048576
+max_output = 65536
+sampling_params = true
+thinking_levels = ["minimal", "low", "medium", "high"]
+default_thinking = "minimal"
+price_in = 0.30
+price_out = 2.50
+search_on_free = false
+search_on_paid = true
+limits.free = { rpm = 15, tpm = 250000, rpd = 500 }
+limits.paid = { rpm = 4000, tpm = 4000000, rpd = 150000 }   # tpm is a placeholder; check AI Studio
+
+[models."gemini-3.1-flash-lite"]
+max_input = 1048576
+max_output = 65536
+sampling_params = true
+thinking_levels = ["minimal", "low", "medium", "high"]
+default_thinking = "minimal"
+price_in = 0.25
+price_out = 1.50
+search_on_free = false
+search_on_paid = true
+limits.free = { rpm = 15, tpm = 250000, rpd = 500 }
+limits.paid = { rpm = 4000, tpm = 4000000, rpd = 150000 }   # tpm is a placeholder; check AI Studio
+
+[models."gemini-3.1-pro-preview"]
+max_input = 1048576
+max_output = 65536
+sampling_params = true
+thinking_levels = ["low", "medium", "high"]
+default_thinking = "high"
+price_in = 2.00      # 4.00 above 200k prompt tokens
+price_out = 12.00    # 18.00 above 200k prompt tokens
+search_on_free = false
+search_on_paid = true
+limits.free = { rpm = 0, tpm = 0, rpd = 0 }               # no free tier
+limits.paid = { rpm = 150, tpm = 2000000, rpd = 1000 }    # placeholder: Google does not publish this; read AI Studio
+
+[models."gemini-4-argon"]
+max_input = 1048576
+max_output = 65536   # synchronous cap; longer decodes need background mode
+sampling_params = false
+thinking_levels = ["low", "medium", "high"]
+default_thinking = "medium"
+price_in = 4.00
+price_out = 20.00
+search_on_free = false
+search_on_paid = true
+limits.free = { rpm = 0, tpm = 0, rpd = 0 }               # no free tier
+limits.paid = { rpm = 150, tpm = 2000000, rpd = 1000 }    # placeholder: Google does not publish this; read AI Studio
+
+# ---------------------------------------------------------------- verification
+[verify]
+# Domains whose pages count as authoritative for Canadian legal research.
+trusted_domains = [
+  "canlii.org", "bclaws.gov.bc.ca", "laws-lois.justice.gc.ca", "bccourts.ca",
+  "courts.gov.bc.ca", "provincialcourt.bc.ca", "gov.bc.ca", "canada.ca", "scc-csc.ca",
+]
+# Quote match: exact after normalising case/space/punctuation, else fuzzy ratio at or above this.
+fuzzy_threshold = 0.90
+fetch_timeout_s = 30
+user_agent = "research-harness/0.1"

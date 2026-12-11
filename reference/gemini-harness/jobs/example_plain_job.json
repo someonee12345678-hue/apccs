@@ -1,0 +1,8 @@
+{
+  "prompt": "List the main parts of a BC Civil Resolution Tribunal decision and what each part is for.",
+  "chain": "bulk",
+  "kind": "primer",
+  "schema": null,
+  "data_class": "public",
+  "min_chars": 200
+}
