@@ -729,3 +729,195 @@ def main() -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
+
+REVERT_MARKER = "<!-- apccs-conductor-revert -->"
+REVERT_CARD = "<!-- apccs-conductor-revert-card -->"
+TEST_WORKFLOW = "actions/workflows/apccs-tests.yml"
+REVERT_MUTATION = """
+mutation($input: RevertPullRequestInput!) {
+  revertPullRequest(input: $input) { revertPullRequest { number } }
+}
+"""
+ENABLE_REVERT_MERGE = """
+mutation($input: EnablePullRequestAutoMergeInput!) {
+  enablePullRequestAutoMerge(input: $input) { pullRequest { number } }
+}
+"""
+
+
+def regression_run(pull: dict, run: dict, completed_at: object, repo: str) -> bool:
+    """Inputs: A merged PR, a main test receipt and the test job completion time.
+    Outputs: Whether the job failed on that builder merge within 30 minutes.
+    Errors: Missing required GitHub metadata raises KeyError.
+    """
+    from apccs2_automerge_rules import same_repo_builder
+
+    merged, failed = instant(pull.get("merged_at")), instant(completed_at)
+    return (
+        merged is not None and failed is not None
+        and merged.tzinfo is not None and failed.tzinfo is not None
+        and timedelta(0) <= failed - merged <= timedelta(minutes=30)
+        and pull["base"]["ref"] == "main" and same_repo_builder(pull, repo)
+        and run["head_sha"] == pull["merge_commit_sha"] and run["head_branch"] == "main"
+        and run["event"] in {"push", "workflow_dispatch"}
+        and run["status"] == "completed" and run["conclusion"] == "failure"
+    )
+
+
+def owner_revert_card(github: object, number: int, message: str) -> None:
+    """Inputs: GitHub client, original PR number and recovery message.
+    Outputs: A new or updated Owner card on the original PR.
+    Errors: Unavailable comments or rejected requests raise GitHubError.
+    """
+    from apccs2_automerge_rules import BOT
+
+    body = f"{REVERT_CARD}\n### Owner card — main tests failed\n\n{message}"
+    for comment in github.pages(f"issues/{number}/comments?per_page=100"):
+        if comment["user"]["login"] == BOT and comment["body"].startswith(REVERT_CARD):
+            if comment["body"] != body:
+                github.request("PATCH", f"issues/comments/{comment['id']}", {"body": body})
+            return
+    github.request("POST", f"issues/{number}/comments", {"body": body})
+
+
+def request_revert(github: object, graphql: Callable[..., dict], pull: dict, run: dict, repo: str, allow_arm: bool) -> None:
+    """Inputs: GitHub clients, original PR, failure receipt and merge controls.
+    Outputs: A bot-owned revert, test dispatch and Owner card.
+    Errors: Unavailable GitHub operations are recorded and raised.
+    """
+    from apccs2_automerge_rules import BOT, GitHubError, HOLD_LABELS
+
+    number = pull["number"]
+    marker = f"{REVERT_MARKER}\nOriginal PR #{number}, commit {pull['merge_commit_sha']}."
+    title = f"APCCS safety revert of PR #{number}"
+    report = f"APCCS tests run #{run['id']} failed on main after PR #{number}."
+    recent_pulls = github.request("GET", "pulls?state=all&base=main&sort=created&direction=desc&per_page=100")
+    revert_number = next((item["number"] for item in recent_pulls
+                          if item["user"]["login"] == BOT and (item.get("body") or "").startswith(marker)), None)
+    try:
+        if revert_number is None:
+            result = graphql("graphql", method="POST", data={
+                "query": REVERT_MUTATION, "variables": {"input": {
+                    "pullRequestId": pull["node_id"], "title": title,
+                    "body": f"{marker}\n\n{report}", "draft": False,
+                }},
+            })
+            revert_number = result["data"]["revertPullRequest"]["revertPullRequest"]["number"]
+        revert = github.request("GET", f"pulls/{revert_number}")
+        report += f" Revert PR #{revert_number}."
+        if revert["state"] != "open":
+            owner_revert_card(github, number, report + " The revert PR is closed.")
+            return
+        if (revert["user"]["login"] != BOT or revert["base"]["ref"] != "main"
+                or (revert["head"].get("repo") or {}).get("full_name") != repo
+                or not (revert.get("body") or "").startswith(marker)):
+            raise GitHubError("unexpected identity for the revert PR")
+        if revert.get("auto_merge"):
+            owner_revert_card(github, number, report + " Auto-merge is enabled.")
+            return
+        if not allow_arm or revert["draft"] or any(
+                label["name"].casefold() in HOLD_LABELS for label in revert["labels"]):
+            owner_revert_card(github, number, report + " Auto-merge is paused.")
+            return
+        sha = revert["head"]["sha"]
+        runs = github.request("GET", f"{TEST_WORKFLOW}/runs?head_sha={sha}&event=workflow_dispatch")
+        receipts = runs["workflow_runs"]
+        if not receipts:
+            github.request("POST", f"{TEST_WORKFLOW}/dispatches", {"ref": revert["head"]["ref"]})
+        settings = graphql(f"repos/{repo}")
+        if settings["allow_auto_merge"]:
+            graphql("graphql", method="POST", data={
+                "query": ENABLE_REVERT_MERGE, "variables": {"input": {
+                    "pullRequestId": revert["node_id"], "expectedHeadOid": sha, "mergeMethod": "SQUASH",
+                }},
+            })
+            outcome = "Auto-merge is enabled."
+        elif receipts and receipts[0]["conclusion"] == "success":
+            outcome = merge_tested_revert(github, revert, pull)
+        else:
+            outcome = "Queued for Conductor auto-merge after the revert tests pass."
+    except (GitHubError, OSError, KeyError, ValueError) as error:
+        owner_revert_card(github, number, report + f" Recovery needs attention ({type(error).__name__}).")
+        raise
+    owner_revert_card(github, number, report + " " + outcome)
+
+
+def merge_tested_revert(github: object, revert: dict, original: dict) -> str:
+    """Inputs: GitHub client, tested revert PR and original PR.
+    Outputs: A confirmed rollback or reason it is waiting.
+    Errors: Rejected GitHub operations raise GitHubError.
+    """
+    from apccs2_automerge_rules import stop_reason
+
+    main = github.request("GET", "commits/main")["sha"]
+    if stop_reason(github) or main != original["merge_commit_sha"]:
+        return "Conductor auto-merge is paused because STOP is active or main moved."
+    sha, number = revert["head"]["sha"], revert["number"]
+    bad = github.request("GET", f"git/commits/{main}")
+    rollback = github.request("GET", f"git/commits/{sha}")
+    if [parent["sha"] for parent in rollback["parents"]] != [main]:
+        return "Conductor auto-merge is paused because the revert was based on a different commit."
+    parent = github.request("GET", f"git/commits/{bad['parents'][0]['sha']}")
+    if rollback["tree"]["sha"] != parent["tree"]["sha"]:
+        return "Conductor auto-merge is paused because the revert tree differs from pre-merge main."
+    if revert["mergeable"] is not True or revert["mergeable_state"] not in {"clean", "has_hooks"}:
+        return f"Conductor auto-merge is waiting for GitHub mergeability ({revert['mergeable_state']})."
+    result = github.request("PUT", f"pulls/{number}/merge", {"sha": sha, "merge_method": "squash"})
+    if not result.get("merged"):
+        return "GitHub did not confirm the revert merge."
+    github.request("POST", f"{TEST_WORKFLOW}/dispatches", {"ref": "main"})
+    return f"Conductor merged the tested revert at {result['sha']}."
+
+
+def main_test_state(github: object, graphql: Callable[..., dict], repo: str, profile: str) -> str | None:
+    """Inputs: GitHub clients, repository name and active profile.
+    Outputs: A verified main SHA, or None while tests or recovery are pending.
+    Errors: API rejections raise GitHubError.
+    """
+    from apccs2_automerge_rules import TEST_CHECK, stop_reason
+
+    main = github.request("GET", "commits/main")["sha"]
+    runs = github.request("GET", f"{TEST_WORKFLOW}/runs?branch=main&head_sha={main}")
+    receipts = [run for run in runs["workflow_runs"] if run["event"] in {"push", "workflow_dispatch"}]
+    if not receipts:
+        github.request("POST", f"{TEST_WORKFLOW}/dispatches", {"ref": "main"})
+        return None
+    run = max(receipts, key=lambda item: (item["id"], item.get("run_attempt", 1)))
+    if run["status"] != "completed":
+        return None
+    if run["conclusion"] == "success":
+        return main
+    if run["conclusion"] != "failure":
+        return None
+    jobs = github.pages(f"actions/runs/{run['id']}/attempts/{run.get('run_attempt', 1)}/jobs?per_page=100", "jobs")
+    failures = [job["completed_at"] for job in jobs if job["name"] == TEST_CHECK
+                and job["conclusion"] == "failure"]
+    if failures:
+        for item in github.pages(f"commits/{main}/pulls?per_page=100"):
+            pull = github.request("GET", f"pulls/{item['number']}")
+            if any(regression_run(pull, run, failed, repo) for failed in failures):
+                request_revert(github, graphql, pull, run, repo,
+                               profile.strip().casefold() != "kid" and not stop_reason(github))
+                break
+    return None
+
+
+def automerge_tick(*, legacy_gate: bool = False, dry_run: bool = False) -> None:
+    """Inputs: The workflow environment and gate mode.
+    Outputs: The Conductor guard, merge and recovery decisions for this tick.
+    Errors: Invalid configuration or GitHub unavailability aborts the tick.
+    """
+    import apccs2_automerge_rules
+
+    repo = os.environ["GITHUB_REPOSITORY"]
+    github = apccs2_automerge_rules.GitHub(repo)
+    profile = os.environ.get("APCCS_PROFILE", "owner")
+    # The old gate shares the merge lock but leaves recovery to the Conductor.
+    if legacy_gate or dry_run:
+        sha = github.request("GET", "commits/main")["sha"]
+        runs = github.request("GET", f"{TEST_WORKFLOW}/runs?branch=main&head_sha={sha}")["workflow_runs"]
+        main_ready = sha if runs and runs[0]["conclusion"] == "success" else None
+    else:
+        main_ready = main_test_state(github, ConductorGitHub(scheduled=True).api, repo, profile)
+    apccs2_automerge_rules.run_builder_merges(github, repo, legacy_gate=legacy_gate, dry_run=dry_run, verified_main=main_ready)

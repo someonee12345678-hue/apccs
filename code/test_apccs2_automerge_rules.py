@@ -276,5 +276,76 @@ class TestAutoMerge(unittest.TestCase):
                 self.assertIn(("PATCH", "pulls/25", {"state": "closed"}), github.writes)
 
 
+class AutoMergeV3GuardTests(unittest.TestCase):
+    def guard(self, files: list[dict], before: bytes = b"x = 1\n", after: bytes = b"x = 2\n",
+              branch: str = "codex-ci/354", head_repo: str = "example/apccs") -> tuple[str, list[str]]:
+        """Inputs: Changed files, fake blobs and branch identity.
+        Outputs: The evaluated rule name and problems.
+        Errors: Invalid fixture metadata raises KeyError.
+        """
+        from apccs2_automerge_rules import guard_problems
+        pull = {"head": {"ref": branch, "repo": {"full_name": head_repo}},
+                "changed_files": len(files)}
+        return guard_problems(pull, "example/apccs", files,
+                              lambda path, new: after if new else before)
+
+    def test_354_builder_can_change_existing_code(self) -> None:
+        """Inputs: A builder and an edited source file.
+        Outputs: The builder rule allows the edit.
+        Errors: Assertions on a policy regression.
+        """
+        print("Canary check: BUILDER = VERIFIED -> conductor")
+        self.assertEqual(self.guard([{"filename": "code/feature.py", "status": "modified"}]),
+                         ("Builder change rule", []))
+
+    def test_354_deleted_or_renamed_test_file_is_blocked(self) -> None:
+        """Inputs: A deleted or renamed test file.
+        Outputs: The missing test file is blocked.
+        Errors: Assertions on a policy regression.
+        """
+        for row in ({"filename": "code/test_feature.py", "status": "removed"},
+                    {"filename": "code/feature.py", "previous_filename": "code/test_feature.py",
+                     "status": "renamed"}):
+            with self.subTest(row=row):
+                self.assertIn("test file removed", self.guard([row])[1][0])
+
+    def test_354_removed_test_method_is_blocked_even_if_another_class_keeps_its_name(self) -> None:
+        """Inputs: Two tests sharing a method name.
+        Outputs: The removed method is blocked by class.
+        Errors: Assertions on a policy regression.
+        """
+        old = b"class A:\n async def test_works(self): pass\nclass B:\n def test_works(self): pass\n"
+        new = b"class A: pass\nclass B:\n def test_works(self): pass\n"
+        files = [{"filename": "code/test_feature.py", "status": "modified"}]
+        self.assertEqual(self.guard(files, old, old + b"\n")[1], [])
+        self.assertIn("A.test_works", self.guard(files, old, new)[1][0])
+
+    def test_354_protected_path_and_rename_source_are_blocked(self) -> None:
+        """Inputs: Renames from protected paths.
+        Outputs: All protected source paths are blocked.
+        Errors: Assertions on a policy regression.
+        """
+        for path in (".github/x", "runner/conductor.yml", "tools/x", "AGENTS.md",
+                     "CLAUDE.md", "code/apccs_q1_part2.py", "web/Auth/index", "code/apccs2_conductor.py",
+                     "projects/secret-notes", "scripts/token-info"):
+            with self.subTest(path=path):
+                row = {"filename": "web/ordinary", "previous_filename": path, "status": "renamed"}
+                self.assertIn("protected path", self.guard([row])[1][0])
+
+    def test_354_non_builder_and_fork_keep_old_rule(self) -> None:
+        """Inputs: A fork and a non-builder branch.
+        Outputs: Both branches use append-only checks.
+        Errors: Assertions on a policy regression.
+        """
+        files = [{"filename": "code/feature.py", "status": "modified"}]
+        for branch, repo in (("feature", "example/apccs"), ("muse/feature", "fork/apccs")):
+            with self.subTest(branch=branch):
+                rule, problems = self.guard(files, branch=branch, head_repo=repo)
+                self.assertEqual(rule, "Legacy append-only rule")
+                self.assertIn("may only grow", problems[0])
+                self.assertEqual(self.guard(files, before=b"x = 1", after=b"x = 1\ny = 2",
+                                            branch=branch, head_repo=repo)[1], [])
+
+
 if __name__ == "__main__":
     unittest.main()

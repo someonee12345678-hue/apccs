@@ -57,6 +57,9 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             code/apccs2_automerge_rules.py
+            code/apccs2_conductor.py
+            code/apccs2_fixit.py
+            code/apccs2_mission_bots.py
             plan/QUEUE.md
           sparse-checkout-cone-mode: false
       - name: Evaluate open PRs and squash merge eligible builder PRs
@@ -66,4 +69,6 @@ jobs:
           APCCS_PROFILE: ${{ vars.APCCS_PROFILE || 'owner' }}
           APCCS_AUTO_MERGE_CAP: ${{ vars.APCCS_AUTO_MERGE_CAP || '15' }}
         shell: bash
-        run: python3 -I code/apccs2_automerge_rules.py | tee -a "$GITHUB_STEP_SUMMARY"
+        run: |
+          set -o pipefail
+          python3 -I -c 'import os, sys; sys.path.append("code"); from apccs2_conductor import automerge_tick; automerge_tick(legacy_gate=True, dry_run=os.environ["DRY_RUN"].casefold() in {"yes", "y", "true", "1"})' | tee -a "$GITHUB_STEP_SUMMARY"
