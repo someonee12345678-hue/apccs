@@ -2188,3 +2188,29 @@ class MissionFixit(MissionFixit):
         Errors: invalid ledger or profile configuration raises.
         """
         return dict(fixit_v2_snapshot(self.data, now, self.profile, self.settings), problem=self.problem)
+
+
+_WORKER_HEALTH_REQUEST = handle_mission_request
+WORKER_HEALTH_PATH = "/api/mission/worker-health"
+
+
+def handle_mission_request(config: dict, request_dict: dict, now: datetime|None=None) -> dict:
+    """Show the monitored Conductor's published health and context snapshot.
+
+    Inputs: Mission server configuration and request. Outputs: Authorized health response or existing route response.
+    Errors: Unavailable data becomes an HTTP error.
+    """
+    if not isinstance(request_dict, dict) or request_dict.get("path") != WORKER_HEALTH_PATH:
+        return _WORKER_HEALTH_REQUEST(config, request_dict, now)
+    session = _WORKER_HEALTH_REQUEST(config, dict(request_dict, method="GET", path=SESSION_PATH), now)
+    if session["http_status"] != 200:
+        return session
+    if request_dict.get("method") != "GET":
+        return _blocked(405, "Method refused", {"Allow": "GET"})
+    try:
+        github = config.get("conductor_client") or ConductorGitHub()
+        data = ConductorLedger(github).load().data
+    except (fixit.GitHubError, OSError, ValueError):
+        return _blocked(503, "Worker health is unavailable")
+    snapshot = {key: data.get(key) for key in ("health", "canary_tokens", "canary_cards", "context")}
+    return _response(200, snapshot, extra={"Cache-Control": "no-store"})
