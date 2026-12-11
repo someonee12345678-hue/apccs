@@ -276,6 +276,38 @@ class ApccsGeminiHarnessTests(unittest.TestCase):
         self.assertTrue(rep["status"] == "needs_human_review")
 
 
+    def test_gh_1_research_cost_includes_support_checks(self) -> None:
+        """Inputs: a paid research run with one verified citation and its support check. Outputs: the report's
+        cost is research plus support check, matching the ledger. Errors: assertion failure."""
+        tmp_path = self._temp_path()
+        answer = {"question": "q", "answer": "a", "gaps": [], "findings": [
+            {"claim": "real", "source_url": "https://www.bclaws.gov.bc.ca/x", "quote": "notice to end the tenancy",
+             "jurisdiction": "BC", "confidence": "high"}]}
+        usage = {"prompt_tokens": 100, "output_tokens": 50, "thought_tokens": 0}
+        h, t, _ = self.make(tmp_path, {"gemini-3.8-flash": [ok(json.dumps(answer), usage=usage)],
+                                       "gemini-3.5-flash-lite": [ok('{"verdict":"supported","reason":"r"}', usage=usage)]},
+                            tier="paid")
+        pages = {"https://www.bclaws.gov.bc.ca/x": Fetched("https://www.bclaws.gov.bc.ca/x", 200, "give notice to end the tenancy")}
+        rep = research(h, "q", use_search=False, fetch=lambda u: pages[u])
+        ledger_total = h.ledger.db.execute("SELECT COALESCE(SUM(cost_usd),0) FROM attempts").fetchone()[0]
+        self.assertGreater(rep["support_check_cost_usd"], 0)
+        self.assertAlmostEqual(rep["cost_usd"], rep["research_cost_usd"] + rep["support_check_cost_usd"])
+        self.assertAlmostEqual(rep["cost_usd"], ledger_total)
+
+
+    def test_gh_1_truncation_at_model_maximum_does_not_shrink_the_cap(self) -> None:
+        """Inputs: a job with no output cap whose answer is cut at the model's maximum. Outputs: the harness moves
+        to the next model instead of retrying with a smaller cap. Errors: assertion failure."""
+        tmp_path = self._temp_path()
+        h, t, _ = self.make(tmp_path, {})
+        top = h.cfg.models["gemini-3.8-flash"].max_output
+        cut = NormalizedResponse("x", "MAX_TOKENS", None, {"prompt_tokens": 10, "output_tokens": top, "thought_tokens": 0})
+        t.script = {"gemini-3.8-flash": [cut], "gemini-3.6-flash": [ok("whole answer")]}
+        r = h.run(Job(prompt="hi"))
+        self.assertEqual(r.model, "gemini-3.6-flash")
+        self.assertEqual([c.max_output_tokens for c in t.calls if c.model == "gemini-3.8-flash"], [None])
+
+
     def test_gh_1_chunker_respects_budget(self) -> None:
         """Inputs: a multi-paragraph document and token budget. Outputs: verified behavior. Errors: assertion failure."""
         text = "\n\n".join(f"Paragraph {i} " + "word " * 300 for i in range(40))
