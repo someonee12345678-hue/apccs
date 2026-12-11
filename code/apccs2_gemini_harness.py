@@ -1395,12 +1395,18 @@ class GeminiHarness:
             if fr == "MAX_TOKENS":
                 thought, out = usage.get("thought_tokens", 0), usage.get("output_tokens", 0)
                 lower = profile.lower_thinking(thinking)
+                # The limit this request really had: no cap sent means the model's own maximum.
+                effective = send_max_out if send_max_out is not None else profile.max_output
                 if thought > out and lower:
                     log("retry", f"truncated: thinking used {thought} tokens; thinking {thinking}->{lower}")
                     thinking = lower
-                elif (max_out or 0) < profile.max_output:
-                    new = min(profile.max_output, max(2 * (max_out or 8192), 8192))
-                    log("retry", f"truncated at {max_out}; raising output cap to {new}")
+                elif send_max_out != max_out:
+                    log("next_model", f"truncated at {effective}: the daily budget left allows no longer answer")
+                    notes.append(f"{profile.name}: answer cut short by the daily budget")
+                    return "output cut short by the daily budget: raise the budget or split the job"
+                elif effective < profile.max_output:
+                    new = min(profile.max_output, max(2 * effective, 8192))
+                    log("retry", f"truncated at {effective}; raising output cap to {new}")
                     max_out = new
                 else:
                     log("next_model", "truncated at the model's maximum output")
@@ -1506,6 +1512,7 @@ def research(h: GeminiHarness, question: str, *, source_text: str | None = None,
     checked = verify_findings(findings, trusted=h.cfg.trusted_domains, threshold=h.cfg.fuzzy_threshold,
                               fetch=fetch)
 
+    support_cost = 0.0
     if support_check:
         for c in checked:
             if c["status"] not in ("verified", "near_match"):
@@ -1515,7 +1522,9 @@ def research(h: GeminiHarness, question: str, *, source_text: str | None = None,
                      schema="support_verdict", chain="verify", kind="support_check", data_class=data_class,
                      thinking_level="low")
             try:
-                v = h.run(sj).parsed or {}
+                checked_by = h.run(sj)
+                support_cost += checked_by.cost_usd
+                v = checked_by.parsed or {}
                 c["support"] = v.get("verdict", "unchecked")
                 c["support_reason"] = v.get("reason", "")
             except (BudgetExceeded, StopAll, QuotaExhausted):
@@ -1538,7 +1547,9 @@ def research(h: GeminiHarness, question: str, *, source_text: str | None = None,
         "summary": summary,
         "grounding_sources": res.grounding.get("chunks", []),
         "notes": source_notes + res.notes,
-        "cost_usd": res.cost_usd,
+        "research_cost_usd": res.cost_usd,
+        "support_check_cost_usd": support_cost,
+        "cost_usd": res.cost_usd + support_cost,   # the whole operation: research plus every support check
         "status": "needs_human_review" if summary["needs_human_review"] else "checked",
     }
 
