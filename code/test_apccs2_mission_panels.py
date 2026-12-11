@@ -4,7 +4,6 @@ import json
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -115,24 +114,18 @@ class MissionPanelsTests(unittest.TestCase):
         self.assertIn(line, (ROOT / "AGENTS.md").read_text(encoding="utf-8").splitlines())
 
     def test_panel_scripts_use_sibling_of_configured_web_dir(self) -> None:
-        """Inputs: custom asset directory and its sibling. Outputs: missing and served script."""
-        with TemporaryDirectory() as directory:
-            web = Path(directory) / "custom"
-            legacy_folder = web / "panels"
-            legacy_folder.mkdir(parents=True)
-            name = "about-this-build.js"
-            (legacy_folder / name).write_text("// legacy location", encoding="utf-8")
-            config = dict(self.config(), web_dir=web)
-            path = "/panels/" + name
-            self.assertEqual(self.request(path, config=config)["http_status"], 404)
+        """Inputs: configured asset folders. Outputs: sibling script served or 404.
 
-            sibling = web.with_name("mission_panels")
-            sibling.mkdir()
-            (sibling / name).write_text("// sibling location", encoding="utf-8")
-            response = self.request(path, config=config)
-            self.assertEqual(response["http_status"], 200)
-            self.assertEqual(response["body"], "// sibling location")
-
+        Errors: failed assertions. Uses real repository folders only, so the test writes no files.
+        """
+        name = "about-this-build.js"
+        path = "/panels/" + name
+        self.assertFalse((ROOT / "web" / "mission" / "panels").exists())
+        served = self.request(path, config=dict(self.config(), web_dir=ROOT / "web" / "custom"))
+        self.assertEqual(served["http_status"], 200)
+        self.assertEqual(served["body"], (ROOT / "web" / "mission_panels" / name).read_text(encoding="utf-8"))
+        missing = self.request(path, config=dict(self.config(), web_dir=ROOT / "code" / "custom"))
+        self.assertEqual(missing["http_status"], 404)
 
 if __name__ == "__main__":
     unittest.main()
