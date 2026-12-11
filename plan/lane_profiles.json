@@ -1,0 +1,8 @@
+{
+  "codex":          {"cost_rank": 5, "max_context": 64000, "can_code": true,  "can_research": true,  "can_edit_workflows": true},
+  "opencode_nvidia":{"cost_rank": 2, "max_context": 32000, "can_code": true,  "can_research": false, "can_edit_workflows": false},
+  "opencode_groq":  {"cost_rank": 2, "max_context": 16000, "can_code": true,  "can_research": false, "can_edit_workflows": false},
+  "muse":           {"cost_rank": 3, "max_context": 32000, "can_code": true,  "can_research": true,  "can_edit_workflows": false},
+  "qwen4_local":    {"cost_rank": 0, "max_context": 4096,  "can_code": true,  "can_research": false, "can_edit_workflows": false},
+  "qwen_web":       {"cost_rank": 1, "max_context": 16000, "can_code": true,  "can_research": true,  "can_edit_workflows": false}
+}
