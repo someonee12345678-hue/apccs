@@ -1069,3 +1069,107 @@ drawFixit = function () {
     }
   }
 };
+
+
+const healthTabs = {};
+for (const [id, title] of [["health", "Health"], ["context", "Context"]]) {
+  healthTabs[id] = element(nav, "a", title);
+  healthTabs[id].href = "#" + id;
+}
+
+const demoHealth = {
+  health: {
+    "OmniRoute · Example": { pass_rate: 0.91, state: "ok" },
+    "OpenCode · Example": {
+      pass_rate: 0.46, state: "alarm", cooldown: "2026-12-11T20:00:00Z",
+      last_failure: { kind: "recall", result: "fail", at: "2026-12-11T14:00:00Z" }
+    },
+    "Local Qwen": { pass_rate: 0.75, state: "watch" },
+    "Codex": { pass_rate: 1, state: "ok" }
+  },
+  canary_cards: [{ message: "OpenCode · Example is getting worse: 5 of the last 6 canaries failed: recall, format, recall, code, retention" }],
+  canary_tokens: 9460,
+  context: {
+    tasks: [{ task: "Demo task 1", lane: "Local Qwen", tokens: 680, full_history_tokens: 1000,
+      savings_percent: 32, status: "complete" }],
+    splits: [{ task: "Demo task 2", lane: "Codex", parts: 2 }]
+  }
+};
+
+let workerHealth;
+let workerHealthLoading = false;
+
+async function refreshWorkerHealth() {
+  const id = location.hash.slice(1);
+  if (demo || workerHealthLoading || !Object.hasOwn(healthTabs, id)) return;
+  workerHealthLoading = true;
+  try {
+    const response = await fetch("/api/mission/worker-health", { cache: "no-store" });
+    workerHealth = response.ok ? await response.json() : null;
+  } catch {
+    workerHealth = null;
+  } finally {
+    workerHealthLoading = false;
+    const current = location.hash.slice(1);
+    if (Object.hasOwn(healthTabs, current)) drawWorkerHealth(current);
+  }
+}
+
+function drawWorkerHealth(section) {
+  main.replaceChildren();
+  const page = element(main, "section");
+  element(page, "h2", section === "health" ? "Health" : "Context");
+  const data = demo ? demoHealth : workerHealth;
+  if (!data?.[section]) {
+    element(page, "p", workerHealthLoading ? "Loading metrics…" : "Live metrics are unavailable.");
+    return;
+  }
+  if (demo) element(page, "p", "Demo data");
+  if (section === "health") {
+    element(page, "p", data.canary_tokens.toLocaleString() + " canary tokens today");
+    for (const [lane, health] of Object.entries(data.health)) {
+      const card = element(page, "article", "", "item");
+      element(card, "h3", lane);
+      element(card, "p", (health.pass_rate == null ? "No probes scored" : Math.round(health.pass_rate * 100) + "% passed") +
+        " · CUSUM " + health.state);
+      if (health.last_failure) {
+        element(card, "p", "Last failure · " + health.last_failure.kind + " · " + time(health.last_failure.at));
+      }
+      if (health.cooldown) element(card, "p", "Cooldown until " + time(health.cooldown));
+    }
+    for (const card of data.canary_cards) element(page, "p", card.message);
+  } else {
+    for (const task of data.context.tasks) {
+      const card = element(page, "article", "", "item");
+      element(card, "h3", task.task);
+      element(card, "p", task.lane + " · " + task.status);
+      element(card, "p", task.tokens + " tokens · " + task.full_history_tokens +
+        " with full history · " + (task.savings_percent == null ? "savings unavailable" : task.savings_percent + "% saved"));
+    }
+    for (const split of data.context.splits) {
+      element(page, "p", split.task + " · " + split.lane + (split.parts ? " · split into " + split.parts + " parts" : " · needs smaller work units"));
+    }
+  }
+}
+
+const renderBeforeHealth = renderScreens;
+renderScreens = function (data, offline = false) {
+  const section = location.hash.slice(1);
+  for (const [id, link] of Object.entries(healthTabs)) {
+    if (id === section) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+  }
+  if (Object.hasOwn(healthTabs, section)) {
+    activeScreenData = data;
+    drawWorkerHealth(section);
+    if (!demo && workerHealth === undefined) refreshWorkerHealth();
+  } else {
+    renderBeforeHealth(data, offline);
+  }
+};
+if (Object.hasOwn(healthTabs, location.hash.slice(1))) renderScreens(activeScreenData);
+
+window.setInterval(() => {
+  if (!document.hidden) refreshWorkerHealth();
+}, REFRESH_MS);
+refreshButton?.addEventListener("click", refreshWorkerHealth);
