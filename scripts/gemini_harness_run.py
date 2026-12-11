@@ -16,6 +16,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "code"))
 
+from apccs_q1_part3 import _b31_write_atomic as atomic_replace  # A7: reviewed atomic writer
 from apccs2_gemini_harness import (
     DEFAULT_OUTPUT, BudgetExceeded, GeminiHarness, GenerateContentTransport, HarnessConfig, HarnessError, Job, Ledger,
     QuotaExhausted, StopAll, load_config, publish_report, research,
@@ -81,7 +82,7 @@ def run_folder(h: GeminiHarness, inbox: Path) -> int:
                 folder = h.cfg.results_dir
                 dest = output_file(folder / (response.job_id + ".json"))
                 folder.mkdir(parents=True, exist_ok=True)
-                dest.write_text(json.dumps(asdict(response), indent=2), encoding="utf-8")
+                atomic_replace(dest, json.dumps(asdict(response), indent=2))
             archive = "done"
         except (QuotaExhausted, BudgetExceeded, StopAll):
             raise

@@ -12,7 +12,6 @@ import json
 import os
 import random
 import re
-import sqlite3
 import time
 import unicodedata
 from collections import Counter, deque
@@ -26,6 +25,11 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlparse
 from urllib.request import HTTPRedirectHandler, Request as url_request, build_opener, urlopen
 from zoneinfo import ZoneInfo
+
+# A7 readability gate: new modules write through the repo's reviewed helpers rather than
+# opening files or databases at a dynamic path themselves (same pattern as apccs2_traces).
+from apccs_genesis import _connect as open_sqlite_file
+from apccs_q1_part3 import _b31_write_atomic as atomic_replace
 
 DEFAULT_CONFIG = Path(__file__).with_suffix(".json")
 DEFAULT_OUTPUT = Path.home() / ".apccs" / "gemini"
@@ -349,8 +353,7 @@ class Ledger:
     def __init__(self, path: str | Path, tz: str = "America/Los_Angeles"):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.db = sqlite3.connect(self.path)
-        self.db.row_factory = sqlite3.Row
+        self.db = open_sqlite_file(self.path)   # sets row_factory to sqlite3.Row
         self.db.executescript(SCHEMA)
         self.tz = ZoneInfo(tz)
 
@@ -1179,9 +1182,32 @@ class GeminiHarness:
         cap = min(self.cfg.backoff_max_s, self.cfg.backoff_base_s * (2 ** (attempt - 1)))
         return cap * (0.5 + 0.5 * self.rng())          # full jitter in [cap/2, cap]
 
-    def _check_budget(self) -> None:
-        if self.cfg.tier == "paid" and self.ledger.spend_today() >= self.cfg.daily_budget_usd:
+    # Smallest output cap worth sending when the budget forces a lower cap.
+    MIN_AFFORDABLE_OUTPUT = 1024
+
+    def _check_budget(self, profile: ModelProfile | None = None, prompt_tokens: int = 0,
+                      max_out: int | None = None) -> int | None:
+        """Inputs: the model, estimated prompt tokens and output cap of the next request.
+        Outputs: the output cap to send, lowered when the remaining daily budget cannot cover the
+        worst case (prompt plus a full-length answer, thinking included). Errors: BudgetExceeded."""
+        if self.cfg.tier != "paid":
+            return max_out
+        spent = self.ledger.spend_today()
+        if spent >= self.cfg.daily_budget_usd:
             raise BudgetExceeded(f"daily budget ${self.cfg.daily_budget_usd:.2f} reached")
+        if profile is None:
+            return max_out
+        remaining = self.cfg.daily_budget_usd - spent
+        cap = min(max_out or profile.max_output, profile.max_output)
+        if profile.cost_usd(prompt_tokens, cap, 0) <= remaining:
+            return max_out
+        input_cost = profile.cost_usd(prompt_tokens, 0, 0)
+        affordable = int((remaining - input_cost) * 1_000_000 / profile.price_out) if profile.price_out > 0 else cap
+        if affordable < min(cap, self.MIN_AFFORDABLE_OUTPUT):
+            raise BudgetExceeded(
+                f"the next request could cost up to ${profile.cost_usd(prompt_tokens, cap, 0):.4f}, "
+                f"more than the ${remaining:.4f} left of the ${self.cfg.daily_budget_usd:.2f} daily budget")
+        return affordable
 
     @staticmethod
     def _thinking(profile: ModelProfile, wanted: str | None) -> str:
@@ -1241,6 +1267,7 @@ class GeminiHarness:
         notes: list[str] = []
         last_problem = "no model in the chain could run"
         quota_skips = 0
+        too_big = 0
 
         for profile in chain:
             limits = profile.limits_for(self.cfg.tier)
@@ -1254,6 +1281,13 @@ class GeminiHarness:
             if est > int(profile.max_input * 0.95):
                 self.ledger.finish_job(job_id, "failed", error="prompt larger than the model window")
                 raise TooLarge(f"~{est} tokens exceed the safe input size for {profile.name}; split the job")
+            tpm_cap = int(limits.tpm * SAFETY_MARGIN) if limits.tpm else 0
+            if tpm_cap and est > tpm_cap:
+                # Waiting can never make this fit: the whole request is bigger than a minute's allowance.
+                notes.append(f"{profile.name}: ~{est} tokens exceed its {tpm_cap} tokens-per-minute allowance, skipped")
+                last_problem = f"~{est} tokens exceed every model's per-minute token allowance; split the job"
+                too_big += 1
+                continue
 
             outcome = self._run_on_model(job, job_id, profile, limits, schema_model, json_schema, notes)
             if isinstance(outcome, Result):
@@ -1262,6 +1296,9 @@ class GeminiHarness:
             if outcome.startswith("quota:"):
                 quota_skips += 1
 
+        if too_big == len(chain):
+            self.ledger.finish_job(job_id, "failed", error=last_problem)
+            raise TooLarge(last_problem)
         self.ledger.finish_job(job_id, "failed", error=last_problem)
         if quota_skips == len(chain):
             raise QuotaExhausted("every model in the chain is out of quota for today (resets midnight Pacific)")
@@ -1275,19 +1312,25 @@ class GeminiHarness:
         attempt = repairs = overloads = recitations = 0
         while attempt < self.cfg.max_attempts_per_model:
             attempt += 1
+            attempt_tokens = estimate_tokens(prompt + (job.system or ""))
+            tpm_cap = int(limits.tpm * SAFETY_MARGIN) if limits.tpm else 0
+            if tpm_cap and attempt_tokens > tpm_cap:
+                notes.append(f"{profile.name}: ~{attempt_tokens} tokens exceed its {tpm_cap} tokens-per-minute allowance")
+                return f"too large: ~{attempt_tokens} tokens exceed {profile.name}'s per-minute token allowance; split the job"
             try:
-                self._check_budget()
+                send_max_out = self._check_budget(profile, attempt_tokens, max_out)
             except BudgetExceeded as error:
                 self.ledger.finish_job(job_id, "failed", error=str(error))
                 raise
-            attempt_tokens = estimate_tokens(prompt + (job.system or ""))
+            if send_max_out != max_out:
+                notes.append(f"{profile.name}: output capped at {send_max_out} tokens to stay inside the daily budget")
             if not self.limiter.acquire(profile.name, limits, attempt_tokens):
                 self.ledger.mark_exhausted(profile.name)
                 notes.append(f"{profile.name}: daily quota used up")
                 return "quota: daily allowance used up"
             started = time.time()
             req = Request(
-                model=profile.name, prompt=prompt, system=job.system, max_output_tokens=max_out,
+                model=profile.name, prompt=prompt, system=job.system, max_output_tokens=send_max_out,
                 thinking_level=thinking, json_schema=json_schema, use_search=job.use_search,
                 use_url_context=job.use_url_context,
                 sampling=job.sampling if profile.sampling_params else None,
@@ -1506,7 +1549,7 @@ def publish_report(report: dict, results_dir: Path) -> Path:
         raise ValueError("invalid report job_id")
     results_dir.mkdir(parents=True, exist_ok=True)
     p = results_dir / f"{report['job_id']}.json"
-    p.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
+    atomic_replace(p, json.dumps(report, indent=2, ensure_ascii=False))
     md = [f"# Research result {report['job_id']}", "", f"Status: **{report['status']}**  ",
           f"Model: {report['model']}  Cost: ${report['cost_usd']:.4f}", "", "## Answer", "", report["answer"], "",
           "## Citations", "", "| Status | Support | Trusted | Source | Claim |", "|---|---|---|---|---|"]
@@ -1517,5 +1560,5 @@ def publish_report(report: dict, results_dir: Path) -> Path:
         md += ["", "## Gaps", ""] + [f"- {g}" for g in report["gaps"]]
     if report["notes"]:
         md += ["", "## Harness notes", ""] + [f"- {n}" for n in report["notes"]]
-    (results_dir / f"{report['job_id']}.md").write_text("\n".join(md) + "\n", encoding="utf-8")
+    atomic_replace(results_dir / f"{report['job_id']}.md", "\n".join(md) + "\n")
     return p

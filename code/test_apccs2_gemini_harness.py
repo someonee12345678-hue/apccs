@@ -18,7 +18,7 @@ from urllib.request import Request as url_request
 from apccs2_gemini_harness import (
     Action, ApiError, BudgetExceeded, Fetched, GeminiHarness, GenerateContentTransport,
     Job, JobFailed, NormalizedResponse, PolicyBlocked, QuotaExhausted, Request,
-    ResearchAnswer, StopAll, build_json_schema, classify_http_error, find_quote,
+    ResearchAnswer, StopAll, TooLarge, build_json_schema, classify_http_error, find_quote,
     html_to_text, load_config, plan_budget, research, split_text, validate_schema,
 )
 
@@ -213,6 +213,39 @@ class ApccsGeminiHarnessTests(unittest.TestCase):
         r = h.run(Job(prompt="p", sampling={"temperature": 0.2}))
         self.assertTrue(abs(r.cost_usd - 0.75) < 1e-9)
         self.assertTrue(t.calls[0].sampling is None)
+
+
+    def test_gh_1_paid_output_cap_fits_remaining_budget(self) -> None:
+        """Inputs: a small daily budget on the paid tier. Outputs: the request's output cap is lowered so its
+        worst-case cost fits what is left, and a request that cannot fit is refused before it is sent. Errors: assertion failure."""
+        tmp_path = self._temp_path()
+        h, t, _ = self.make(tmp_path, {"gemini-3.8-flash": [ok("short answer")]}, tier="paid")
+        h.cfg = replace(h.cfg, daily_budget_usd=0.01)
+        profile = h.cfg.models["gemini-3.8-flash"]
+        r = h.run(Job(prompt="p"))
+        sent = t.calls[0].max_output_tokens
+        self.assertTrue(r.ok and sent is not None and sent < profile.max_output)
+        self.assertLessEqual(profile.cost_usd(1, sent, 0), 0.01)
+        self.assertTrue(any("daily budget" in n for n in r.notes))
+
+        tmp_path = self._temp_path()
+        h, t, _ = self.make(tmp_path, {"gemini-3.8-flash": [ok("never sent")]}, tier="paid")
+        h.cfg = replace(h.cfg, daily_budget_usd=0.002)
+        with self.assertRaises(BudgetExceeded):
+            h.run(Job(prompt="p"))
+        self.assertEqual(t.calls, [])
+
+
+    def test_gh_1_prompt_over_minute_token_allowance_is_refused(self) -> None:
+        """Inputs: a prompt larger than every chain model's tokens-per-minute allowance. Outputs: a size error
+        before any request is sent, instead of waiting and retrying a request that can never fit. Errors: assertion failure."""
+        tmp_path = self._temp_path()
+        h, t, clock = self.make(tmp_path, {})
+        with self.assertRaises(TooLarge) as caught:
+            h.run(Job(prompt="x" * 1_000_000))
+        self.assertIn("split the job", str(caught.exception))
+        self.assertEqual(t.calls, [])
+        self.assertEqual(clock.slept, [])
 
 
     def test_gh_1_quote_matching(self) -> None:
