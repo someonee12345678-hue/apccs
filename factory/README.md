@@ -63,6 +63,27 @@ One module, `code/apccs2_factory.py`, that every repository and every bot uses:
 `mounts` lends a host folder read-only (the runner's Android SDK, so the image
 accepts no licence itself). `/cache` survives between runs for downloads.
 
+## Why pinned containers (11 Dec 2026)
+
+The well-known coding agents all give the agent a prepared, repeatable machine and
+let it run the tests there: Codex cloud tasks run in a container built from a base
+image plus a setup script; GitHub's Copilot coding agent runs on an Actions runner
+prepared by a setup workflow; OpenHands runs its agent in a Docker sandbox; Devin and
+Jules give each task its own virtual machine. A full machine per task is heavier and
+slower to start than we need. A digest-pinned container on GitHub's runners gives the
+same "same machine every time" result, costs nothing extra, and is already what our
+CI uses. Where this aims to do better than those products:
+
+- **Same bytes everywhere.** The image is pinned by digest, not a moving tag, and the
+  same image gates Codex's PRs, main and the phone install.
+- **No model for sorting failures.** Fixed rules decide infra, timeout, environment,
+  flaky or code before any tokens are spent; only code failures reach a model.
+- **Short prompts.** A repair sees a 40-line digest, resuming the same session.
+- **No paying twice.** Failure signatures stop a repair that changes nothing, dedupe
+  repair jobs, and hand a failure tried three times to a person.
+- **Automatic from red to repair.** The Factory watch in the Workflows repository
+  files the repair job for a red main by itself; Codex CI runs repair jobs first.
+
 ## Links
 
 - Failure log and escalate-after-3: issue #398. Before-job fit check: issue #399.
