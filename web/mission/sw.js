@@ -86,6 +86,3 @@ for (const page of ["versions.js", "welcome.html", "prior-art.html"]) {
   if (index < 0) APP_FILES.push(entry);
   else APP_FILES[index] = entry;
 }
-
-// Refresh dashboard.js for installed dashboards when panel support ships.
-// The install handler above reloads it when this worker changes.
