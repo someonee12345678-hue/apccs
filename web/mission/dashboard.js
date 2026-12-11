@@ -356,6 +356,10 @@ function drawApprovals(data, now, offline) {
   const list = element(block, "ul", "", "items");
   if (!data.lanes.waiting.length) element(block, "p", "No items in the available data.", "muted");
   for (const entry of data.lanes.waiting) {
+    if (entry.pull_status) {
+      showRow(list, { ...entry, state: entry.pull_status }, now);
+      continue;
+    }
     if (!entry.builder) {
       showRow(list, entry, now);
       continue;
@@ -523,6 +527,10 @@ function demoScreens(project) {
       title: "Update the benchmark runner", state: "Checks failed", review: false };
     data.lanes.waiting.push(failed);
     const merge = data.lanes.owner[0];
+    data.lanes.waiting.push(
+      { ...merge, number: 40, title: "Refresh the job status display", pull_status: "merged ✓ (pulled)" },
+      { ...merge, number: 41, title: "Update the phone benchmark", pull_status: "merged, not pulled yet" }
+    );
     data.projects = Object.fromEntries(screenProjects.map(repo => [repo, {
       open_count: data.lanes.waiting.filter(entry => entry.repo === repo && entry.builder).length,
       merged: repo === merge.repo ? [merge] : []
@@ -553,7 +561,8 @@ function actInDemo(entry, action) {
     entry.held = true;
     return;
   }
-  demoData.lanes.waiting = demoData.lanes.waiting.filter(item => item !== entry);
+  demoData.lanes.waiting = demoData.lanes.waiting.map(item => item === entry
+    ? { ...entry, at, state: "Merged", pull_status: "merged, not pulled yet" } : item);
   const project = demoData.projects[entry.repo];
   project.open_count -= 1;
   project.merged.unshift({ ...entry, at, state: "Merged" });
@@ -933,6 +942,102 @@ if (location.hash === "#fix-it") {
   drawFixit();
   refreshFixit();
 }
+
+const conductorPath = "/api/mission/conductor";
+const conductorTab = element(nav, "a", "Conductor");
+conductorTab.href = "#conductor";
+let conductorLoading = false;
+let conductorData;
+let conductorProblem;
+
+function drawConductor() {
+  if (location.hash !== "#conductor") return;
+  main.replaceChildren();
+  statusLine.textContent = demo ? "DEMO DATA" : "Conductor";
+  conductorTab.setAttribute("aria-current", "page");
+  const page = section(main, "conductor", "Conductor");
+  if (conductorProblem) element(page, "p", conductorProblem, "notice");
+  if (!conductorData) {
+    if (!conductorProblem) element(page, "p", demo ? "Conductor uses live build data." : "Loading Conductor…");
+    return;
+  }
+  const data = conductorData;
+  if (data.milestone) element(page, "h3", data.milestone.goal);
+  if (data.next_task) element(page, "p", "Next task · #" + data.next_task.number + " " + data.next_task.title);
+  element(page, "p", data.paused ? "Paused by STOP" : data.message || "Waiting for the first tick.");
+  if (data.wake) element(page, "p", "Waiting until " + time(data.wake));
+  const lanes = element(page, "ul");
+  const names = { codex: "Codex", opencode: "OpenCode", phone: "Phone", muse: "Muse" };
+  for (const [name, state] of Object.entries(data.lanes || {})) {
+    const row = element(lanes, "li", (names[name] || name) + " · " + state.state +
+      (state.reset ? " until " + time(state.reset) : "") + (state.manual ? " (manual)" : ""));
+    for (const [provider, status] of Object.entries(state.providers || {})) {
+      element(row, "p", provider + " · " + status.telemetry + (status.reset ? " · " + time(status.reset) : ""));
+    }
+  }
+  if (data.stop_file) element(page, "p", "A STOP file on main is active.");
+  if (!data.can_control) return;
+  const button = element(page, "button", data.paused ? "Resume" : "Pause");
+  button.type = "button";
+  button.disabled = conductorLoading || data.stop_file;
+  button.addEventListener("click", () => refreshConductor(data.paused ? "resume" : "pause"));
+}
+
+async function refreshConductor(action) {
+  if (location.hash !== "#conductor" || demo || conductorLoading) return;
+  conductorLoading = true;
+  conductorProblem = undefined;
+  drawConductor();
+  try {
+    if (action) {
+      const session = await fetch("/api/mission/session", { cache: "no-store" });
+      if (!session.ok) throw new Error("Conductor session unavailable.");
+      const result = await fetch(conductorPath, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Mission-Session": (await session.json()).token },
+        body: JSON.stringify({ action })
+      });
+      if (!result.ok) throw new Error("Conductor action could not be confirmed.");
+    }
+    const response = await fetch(conductorPath, { cache: "no-store" });
+    if (!response.ok) throw new Error("Conductor status is unavailable.");
+    conductorData = await response.json();
+  } catch (error) {
+    conductorProblem = error.message;
+  } finally {
+    conductorLoading = false;
+    drawConductor();
+  }
+}
+
+const renderBeforeConductor = renderScreens;
+renderScreens = function (data, offline = false) {
+  if (location.hash === "#conductor") {
+    activeScreenData = data;
+    drawConductor();
+    if (!conductorData) refreshConductor();
+  } else {
+    conductorTab.removeAttribute("aria-current");
+    renderBeforeConductor(data, offline);
+  }
+};
+window.addEventListener("hashchange", () => {
+  if (location.hash === "#conductor") {
+    drawConductor();
+    refreshConductor();
+  } else conductorTab.removeAttribute("aria-current");
+});
+refreshButton?.addEventListener("click", () => refreshConductor());
+if (location.hash === "#conductor") {
+  drawConductor();
+  refreshConductor();
+}
+window.setInterval(() => {
+  if (!document.hidden) refreshConductor();
+}, REFRESH_MS);
+
+import("./versions.js").catch(() => {});
+
 
 const drawFixitFailures = drawFixit;
 drawFixit = function () {

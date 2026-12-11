@@ -1,0 +1,731 @@
+"""Advance the APCCS milestone queue by one decision.
+
+Inputs: Milestone plan, GitHub state, worker configuration and time.
+Outputs: A ledger update and at most one build dispatch.
+Errors: Invalid plan or unavailable GitHub operations produce a failed tick.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shlex
+from collections.abc import Callable
+from typing import TypeVar
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from apccs2_fixit import GitHub, GitHubError, HOME_REPO, OWNER, new_ledger, registry, profile_settings
+from apccs2_mission_bots import route_task, workers_for_profile
+
+_OBSERVATION = TypeVar("_OBSERVATION")
+
+HOME = f"repos/{HOME_REPO}"
+WORKFLOWS = f"{OWNER}/workflows"
+OPENCODE = f"{OWNER}/Opencode-"
+TITLE = "Conductor ledger (auto)"
+TELEMETRY_MARKER = "<!-- phone-runner:omniroute-telemetry -->"
+TELEMETRY = "OmniRoute telemetry (auto)"
+MARKER = "<!-- apccs-conductor-v1 -->\n"
+STOP = "STOP — Conductor paused"
+BUSY = {"queued", "in_progress", "waiting", "pending", "requested"}
+ACTIVE = {"codex-taken", "codex-pr-opened", "oc-taken", "taken", "in-progress", "pr-opened"}
+HELD = {"hold", "held", "blocked", "codex-failed"}
+RELEASE = re.compile(r"^USAGE:\s*Codex OUT\s*·\s*resets\s+(.+)$", re.I | re.M)
+ISO = r"\d{4}-\d\d-\d\d[T ]\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:\d\d)"
+CAPACITY = re.compile(r"\b(429|413)\b|timed.out|time.?out", re.I)
+PLAN = Path(__file__).resolve().parents[1] / "plan" / "MILESTONES.md"
+
+
+def parse_milestones(markdown: str) -> list[dict]:
+    """Inputs: Markdown with ordered milestone rows.
+    Outputs: Latest row per milestone in its original order.
+    Errors: Invalid rows raise ValueError."""
+    milestones = {}
+    for line in markdown.splitlines():
+        if not line.strip().startswith("|"):
+            continue
+        fields = [field.strip() for field in line.strip().strip("|").split("|")]
+        if fields[0].casefold() == "milestone id" or all(re.fullmatch(r":?-+:?", field) for field in fields):
+            continue
+        if len(fields) != 5:
+            raise ValueError("Expected five milestone columns")
+        key, goal, tasks, stop, status = fields
+        if (not re.fullmatch(r"[a-zA-Z0-9_-]+", key) or not goal
+                or stop not in {"yes", "no"} or status not in {"planned", "active", "done"}):
+            raise ValueError("Invalid milestone row")
+        if tasks == "planned":
+            numbers = []
+        else:
+            if not re.fullmatch(r"#?[1-9]\d*(?:\s*,\s*#?[1-9]\d*)*", tasks):
+                raise ValueError("Invalid milestone task list")
+            numbers = [int(item.strip().lstrip("#")) for item in tasks.split(",")]
+            if len(numbers) != len(set(numbers)):
+                raise ValueError("Repeated milestone task")
+        milestones[key] = {"id": key, "goal": goal, "tasks": numbers,
+                           "stop_after": stop == "yes", "status": status}
+    if not milestones:
+        raise ValueError("No milestone rows")
+    return list(milestones.values())
+
+
+def instant(value: object) -> datetime | None:
+    """Inputs: A possible ISO timestamp.
+    Outputs: An aware timestamp if the input contains one.
+    Errors: Unknown or invalid timestamps return None."""
+    if not isinstance(value, str):
+        return None
+    match = re.search(ISO, value)
+    if match is None:
+        return None
+    try:
+        return datetime.fromisoformat(match[0].replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def lane(state: str, reset: datetime | None=None, **details: object) -> dict:
+    """Inputs: A lane state, optional reset and details.
+    Outputs: A serializable lane observation.
+    Errors: None."""
+    return dict(state=state, reset=reset.isoformat() if reset else None, **details)
+
+
+def codex_state(comments: list[dict], runs: list[dict], now: datetime, held: bool=False) -> dict:
+    """Inputs: Usage comments, runs, time and hold state.
+    Outputs: Latest effective Codex lane state.
+    Errors: Invalid timestamps are ignored."""
+    success = max((instant(run.get("updated_at")) or datetime.min.replace(tzinfo=timezone.utc)
+                   for run in runs if run.get("conclusion") == "success"),
+                  default=datetime.min.replace(tzinfo=timezone.utc))
+    for comment in sorted(comments, key=lambda item: item.get("created_at") or "", reverse=True):
+        match = RELEASE.search(comment.get("body") or "")
+        if match and (instant(comment.get("created_at")) or success) >= success:
+            reset = instant(match[1])
+            if not reset:
+                return lane("unknown")
+            if reset > now:
+                return lane("out", reset)
+            break
+    if any(run.get("status") in BUSY for run in runs):
+        return lane("busy")
+    return lane("blocked" if held else "ready")
+
+
+def parse_telemetry(markdown: str, now: datetime) -> dict:
+    """Inputs: The phone runner's fenced JSON quota snapshot and the time.
+    Outputs: Provider observations with reset times.
+    Errors: Invalid snapshots return an empty observation."""
+    match = re.search(r"```json\s*(.*?)\s*```", markdown, re.S)
+    if not match:
+        return {}
+    try:
+        rows = json.loads(match[1])
+    except ValueError:
+        return {}
+    if not isinstance(rows, list):
+        return {}
+    providers = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        provider = row.get("provider_id")
+        status = row.get("state")
+        if not isinstance(provider, str) or not re.fullmatch(r"[a-z0-9-]{1,80}", provider):
+            continue
+        reset = instant(row.get("reset_at"))
+        if status in ("healthy", "approaching", "approaching_limit"):
+            state = "ready"
+        elif status == "exhausted" and reset and reset > now:
+            state = "out"
+        else:
+            state = "unknown"
+        providers[provider] = lane(state, reset, telemetry=status if isinstance(status, str) else "unknown")
+    return providers
+
+
+def opencode_state(runs: list[dict], providers: dict, now: datetime, failure_log: str="") -> dict:
+    """Inputs: OpenCode runs, quota observations, time and failure evidence.
+    Outputs: The effective OpenCode lane state.
+    Errors: Missing observations leave the state unknown."""
+    if any(run.get("status") in BUSY for run in runs):
+        return lane("busy", providers=providers)
+    # These are the providers enabled for the OpenCode author job.
+    states = [providers.get("nvidia", lane("unknown")),
+              providers.get("opencode-zen", providers.get("opencode", lane("unknown")))]
+    if states and all(item["state"] == "out" for item in states):
+        reset = min(instant(item["reset"]) for item in states)
+        return lane("out", reset, providers=providers)
+    latest = next((run for run in runs if run.get("status") == "completed"), {})
+    if latest.get("conclusion") in {"failure", "timed_out", "startup_failure"}:
+        evidence = " ".join((latest.get("name") or "", latest["conclusion"], failure_log))
+        if CAPACITY.search(evidence):
+            reset = instant(next((line for line in evidence.splitlines()
+                                  if CAPACITY.search(line) and re.search(r"reset|retry", line, re.I)), ""))
+            if reset and reset > now:
+                return lane("out", reset, providers=providers)
+            at = instant(latest.get("updated_at"))
+            if not at or now - at < timedelta(minutes=15):
+                return lane("blocked", providers=providers)
+    return lane("ready" if any(item["state"] == "ready" for item in states)
+                or latest.get("conclusion") == "success" else "unknown", providers=providers)
+
+
+def phone_state(switch: bool | None, runner: bool | None, busy: bool=False) -> dict:
+    """Inputs: The Termux switch, runner status and pending work.
+    Outputs: The effective phone lane state.
+    Errors: Missing observations leave the state unknown."""
+    if switch is False or runner is False:
+        return lane("blocked")
+    if switch is True and runner is True:
+        return lane("busy" if busy else "ready")
+    return lane("unknown")
+
+
+def trusted(item: dict) -> bool:
+    """Inputs: A GitHub issue, pull request or comment.
+    Outputs: Whether the author can supply build-control evidence.
+    Errors: Absent author information returns false."""
+    return (item.get("author_association") in {"OWNER", "MEMBER", "COLLABORATOR"}
+            or item.get("user", {}).get("login") == "github-actions[bot]")
+
+
+def tags(issue: dict) -> set[str]:
+    """Inputs: A GitHub issue.
+    Outputs: Case-insensitive label names.
+    Errors: Invalid GitHub label records raise KeyError."""
+    return {label["name"].casefold() for label in issue.get("labels", [])}
+
+
+def issue_rows(github: GitHub, repo: str, query: str, **kwargs: object) -> list[dict]:
+    """Inputs: GitHub access, repository and issue query.
+    Outputs: Matching issues with pull requests omitted.
+    Errors: GitHub failures propagate."""
+    return [row for row in github.pages(f"repos/{repo}/issues?{query}", **kwargs)
+            if "pull_request" not in row]
+
+
+def checkpoint_title(milestone: dict) -> str:
+    """Inputs: A milestone row.
+    Outputs: The title of its Owner stop issue.
+    Errors: A missing ID raises KeyError."""
+    return f"STOP — Conductor milestone {milestone['id']}"
+
+
+def is_stop(issue: dict) -> bool:
+    """Inputs: A GitHub issue.
+    Outputs: Whether its title starts with STOP.
+    Errors: A missing title returns false."""
+    return bool(re.match(r"^STOP\b", issue.get("title", ""), re.I))
+
+
+class ConductorLedger:
+    def __init__(self, github):
+        self.github = github
+        self.issue = None
+        self.comment = None
+        self.data = {"ticks": 0, "dispatches": {}}
+
+    def load(self, create: bool=False) -> ConductorLedger:
+        """Inputs: Whether to initialize a missing ledger issue.
+        Outputs: The current ledger and comment ID.
+        Errors: Invalid or ambiguous ledgers raise."""
+        matches = [row for row in issue_rows(self.github, HOME_REPO, "state=all") if row["title"] == TITLE]
+        if len(matches) > 1 or (matches and not trusted(matches[0])):
+            raise GitHubError("Conductor ledger issue is ambiguous or untrusted")
+        if not matches and not create:
+            return self
+        issue = matches[0] if matches else self.github.api(
+            f"{HOME}/issues", method="POST",
+            data={"title": TITLE, "body": "The conductor updates one comment with its current decision."})
+        self.issue = issue["number"]
+        comments = [row for row in self.github.pages(f"{HOME}/issues/{self.issue}/comments")
+                    if trusted(row) and MARKER in (row.get("body") or "")]
+        if len(comments) > 1:
+            raise GitHubError("Multiple conductor ledger comments")
+        if comments:
+            self.comment = comments[0]["id"]
+            payload = comments[0]["body"].partition(MARKER)[2].removeprefix("```json\n").removesuffix("\n```")
+            self.data = json.loads(payload)
+        return self
+
+    def publish(self) -> None:
+        """Inputs: The current ledger state.
+        Outputs: A created or edited ledger comment.
+        Errors: GitHub errors propagate."""
+        payload = json.dumps(self.data, ensure_ascii=True, separators=(",", ":")).replace("`", "\\u0060")
+        summary = self.data.get("message", "Conductor dispatch checkpoint")
+        body = f"{summary}\n\n{MARKER}```json\n{payload}\n```"
+        if self.comment is None:
+            reply = self.github.api(f"{HOME}/issues/{self.issue}/comments", method="POST", data={"body": body})
+            self.comment = reply["id"]
+        else:
+            self.github.api(f"{HOME}/issues/comments/{self.comment}", method="PATCH", data={"body": body})
+
+
+def optional(read: Callable[[], _OBSERVATION], fallback: _OBSERVATION) -> _OBSERVATION:
+    """Inputs: An independent source query and fallback value.
+    Outputs: Source data or the fallback.
+    Errors: GitHub and I/O errors use the fallback."""
+    try:
+        return read()
+    except (GitHubError, OSError):
+        return fallback
+
+
+def phone_model() -> str | None:
+    """Inputs: The configured local OpenCode model.
+    Outputs: A validated provider/model selector.
+    Errors: Missing or invalid selectors return None."""
+    model = os.environ.get("CONDUCTOR_PHONE_MODEL", "")
+    return model if re.fullmatch(r"[A-Za-z0-9_.:-]+/[A-Za-z0-9_.:-]+", model) else None
+
+
+def phone_job(number: int) -> str:
+    """Inputs: An issue number and the configured model.
+    Outputs: A phone-runner shell job with fixed commands.
+    Errors: Invalid inputs raise ValueError."""
+    if type(number) is not int or number < 1 or not phone_model():
+        raise ValueError("A build issue and configured local phone model are required")
+    ref = f"https://github.com/{HOME_REPO}/issues/{number}"
+    prompt = (f"Read and implement the approved build task {ref} in this checkout. "
+              f"Work on branch conductor/{number}. Run the tests and open a draft pull request "
+              f"with Closes {ref} in the body. Leave merging to the Owner.")
+    return (
+        f"JOB: shell\nWHY: Build approved APCCS issue #{number}\n"
+        "TIMEOUT: 3600\n"
+        "```sh\nset -eu\n"
+        'work=$(mktemp -d)\n'
+        "trap 'rm -rf -- \"$work\"' EXIT\n"
+        f'gh repo clone {HOME_REPO} "$work/repo" -- --branch main\n'
+        'cd "$work/repo"\n'
+        f"git switch -c conductor/{number}\n"
+        f"opencode run --model {shlex.quote(phone_model())} {shlex.quote(prompt)}\n"
+        "```"
+    )
+
+
+class ConductorGitHub(GitHub):
+    def __init__(self, scheduled=False):
+        super().__init__(scheduled)
+        self.cross_token = self.base_env.pop("CONDUCTOR_TOKEN", None)
+        self.read_token = self.base_env.pop("APCCS_GITHUB_READ_TOKEN", None) or self.private_token
+        self.codex_repo = HOME_REPO
+
+    def cross(self, repo: str) -> dict:
+        """Inputs: The target repository.
+        Outputs: GitHub read options for the target.
+        Errors: None."""
+        return {"token": self.cross_token or self.read_token} if repo != HOME_REPO else {}
+
+    def destination(self, repo: str) -> str | None:
+        """Inputs: The target repository.
+        Outputs: A missing authorization message, if applicable.
+        Errors: None."""
+        if self.scheduled and repo != HOME_REPO and not self.cross_token:
+            return f"needs CONDUCTOR_TOKEN for {repo}"
+        return None
+
+    def stop_file(self) -> bool:
+        """Inputs: The main branch of APCCS.
+        Outputs: Whether the STOP file exists.
+        Errors: GitHub errors other than 404 propagate."""
+        try:
+            self.api(f"{HOME}/contents/STOP?ref=main")
+        except GitHubError as error:
+            if str(error) != "404":
+                raise
+            return False
+        return True
+
+    def stops(self) -> list[dict]:
+        """Inputs: Open APCCS issues.
+        Outputs: Open STOP issues.
+        Errors: GitHub errors propagate."""
+        return [issue for issue in issue_rows(self, HOME_REPO, "state=open") if is_stop(issue)]
+
+    def pause(self, title: str=STOP, body: str="Paused from Mission Control.") -> dict:
+        """Inputs: A STOP issue title and message.
+        Outputs: The newly opened issue.
+        Errors: GitHub errors propagate."""
+        return self.api(f"{HOME}/issues", method="POST", data={"title": title, "body": body})
+
+    def resume(self) -> None:
+        """Inputs: Open STOP issues.
+        Outputs: STOP issues closed.
+        Errors: GitHub errors propagate."""
+        for issue in self.stops():
+            self.api(f"{HOME}/issues/{issue['number']}", method="PATCH", data={"state": "closed"})
+
+    def issue(self, number: int) -> dict:
+        """Inputs: An APCCS issue number.
+        Outputs: The corresponding issue.
+        Errors: GitHub errors propagate."""
+        return self.api(f"{HOME}/issues/{number}")
+
+    def comments(self, repo: str, number: int) -> list[dict]:
+        """Inputs: A repository and issue number.
+        Outputs: The issue's comments.
+        Errors: GitHub errors propagate."""
+        return list(self.pages(f"repos/{repo}/issues/{number}/comments", **self.cross(repo)))
+
+    def pull_state(self, issue: dict) -> str | None:
+        """Inputs: A task issue and its linked pull requests.
+        Outputs: The verified merged or open state if present.
+        Errors: GitHub errors propagate."""
+        active = False
+        number = issue["number"]
+        for event in self.pages(f"{HOME}/issues/{number}/timeline"):
+            pull = (event.get("source") or {}).get("issue") or {}
+            details = pull.get("pull_request") or {}
+            url = details.get("url", "")
+            match = re.fullmatch(rf"https://api\.github\.com/repos/{re.escape(OWNER)}/([\w.-]+)/pulls/(\d+)", url)
+            if not match:
+                continue
+            repo = f"{OWNER}/{match[1]}"
+            if repo not in {HOME_REPO, f"{OWNER}/uclrcde", OPENCODE, WORKFLOWS}:
+                continue
+            result = self.api(url.removeprefix("https://api.github.com/"), **self.cross(repo))
+            head = (result.get("head") or {}).get("ref", "")
+            reference = rf"https://github\.com/{re.escape(HOME_REPO)}/issues/{number}(?!\d)"
+            closing = rf"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|implements)\s+(?:{reference}|{re.escape(HOME_REPO)}#{number}(?!\d))"
+            if head in {f"codex-ci/{number}", f"conductor/{number}"} or re.search(
+                    closing, result.get("body") or "", re.I):
+                if result.get("merged"):
+                    return "merged"
+                active |= result.get("state") == "open"
+        return "open" if active else None
+
+    def runs(self, repo: str, workflow: str | None=None) -> list[dict]:
+        """Inputs: A repository and optional workflow filename.
+        Outputs: Recent Actions runs.
+        Errors: GitHub errors propagate."""
+        path = f"repos/{repo}/actions"
+        if workflow:
+            path += f"/workflows/{workflow}"
+        return self.api(f"{path}/runs?per_page=10", **self.cross(repo))["workflow_runs"]
+
+    def read_codex(self, now: datetime) -> dict:
+        """Inputs: Time, Codex runs and queued or failed issues.
+        Outputs: The Codex lane observation.
+        Errors: GitHub errors propagate."""
+        try:
+            runs = self.runs(HOME_REPO, "codex-ci.yml")
+        except GitHubError as error:
+            if str(error) != "404":
+                raise
+            self.codex_repo = WORKFLOWS
+            runs = optional(lambda: self.runs(WORKFLOWS, "codex-ci.yml"), None)
+        queued = issue_rows(self, HOME_REPO, "state=open&labels=codex-ci&sort=created&direction=asc")
+        held = issue_rows(self, HOME_REPO, "state=open&labels=codex-failed")
+        comments = [row for issue in {item["number"]: item for item in queued + held}.values()
+                    if issue.get("comments") for row in self.comments(HOME_REPO, issue["number"]) if trusted(row)]
+        observed = codex_state(comments, runs or [], now, bool(held))
+        if runs is None and observed["state"] == "ready":
+            return lane("unknown")
+        return observed
+
+    def telemetry(self, now: datetime) -> tuple[dict, bool]:
+        """Inputs: Time and the phone runner's current telemetry comment.
+        Outputs: Provider observations and freshness evidence.
+        Errors: GitHub errors propagate."""
+        rows = issue_rows(self, OPENCODE, "state=open", **self.cross(OPENCODE))
+        for issue in rows:
+            if issue["title"] == TELEMETRY and trusted(issue):
+                comments = [row for row in self.comments(OPENCODE, issue["number"])
+                            if trusted(row) and (row.get("body") or "").startswith(TELEMETRY_MARKER)]
+                if comments:
+                    newest = max(comments, key=lambda row: row.get("updated_at") or row.get("created_at") or "")
+                    at = instant(newest.get("updated_at") or newest.get("created_at"))
+                    if at and timedelta(0) <= now - at <= timedelta(minutes=35):
+                        return parse_telemetry(newest.get("body") or "", now), True
+        return {}, False
+
+    def read_opencode(self, now: datetime, providers: dict) -> dict:
+        """Inputs: Time and provider observations.
+        Outputs: The OpenCode lane observation.
+        Errors: Inaccessible logs leave capacity unconfirmed."""
+        runs = optional(lambda: self.runs(OPENCODE), [])
+        runs = [run for run in runs if "opencode" in " ".join(
+            [run.get("name") or "", run.get("path") or ""]).casefold()]
+        evidence = ""
+        latest = next((run for run in runs if run.get("status") == "completed"), {})
+        if latest.get("conclusion") in {"failure", "timed_out", "startup_failure"}:
+            evidence = optional(lambda: self.gh("run", "view", str(latest["id"]), "--repo",
+                                              OPENCODE, "--log-failed", **self.cross(OPENCODE)), "")[-65536:]
+        return opencode_state(runs, providers, now, evidence)
+
+    def read_phone(self, runner_reported: bool) -> dict:
+        """Inputs: Runner heartbeat evidence and environment settings.
+        Outputs: The phone lane observation.
+        Errors: GitHub errors propagate."""
+        def flag(key: str) -> bool | None:
+            """Inputs: A setting name.
+            Outputs: The reported on or off value if set.
+            Errors: Unknown values return None."""
+            return {"on": True, "off": False}.get(os.environ.get(key, "").casefold())
+
+        switch = flag("CONDUCTOR_TERMUX_SWITCH")
+        runner = flag("CONDUCTOR_PHONE_RUNNER")
+        if runner is None and runner_reported:
+            runner = True
+        state = phone_state(switch, runner)
+        if state["state"] != "ready":
+            return state
+        jobs = issue_rows(self, WORKFLOWS, "state=open&labels=phone-job", **self.cross(WORKFLOWS))
+        return phone_state(True, True, busy=bool(jobs))
+
+    def lanes(self, now: datetime) -> dict:
+        """Inputs: Current time and available lane sources.
+        Outputs: One independent observation per lane.
+        Errors: Unavailable sources are recorded as unknown."""
+        providers, runner_reported = optional(lambda: self.telemetry(now), ({}, False))
+        codex = optional(lambda: self.read_codex(now), lane("unknown"))
+        phone = optional(lambda: self.read_phone(runner_reported), lane("unknown"))
+        if codex["state"] in ("unknown", "ready") and providers.get("codex", {}).get("state") == "out":
+            codex = providers["codex"]
+        if phone["state"] == "ready" and providers.get("phone-local", {}).get("state") == "out":
+            phone = providers["phone-local"]
+        return {"codex": codex,
+                "opencode": optional(lambda: self.read_opencode(now, providers), lane("unknown", providers=providers)),
+                "phone": phone,
+                "muse": lane("ready", manual=True)}
+
+    def preflight(self, worker: str, issue: dict) -> str | None:
+        """Inputs: A proposed worker and approved task.
+        Outputs: An explanation if dispatch cannot proceed.
+        Errors: GitHub errors propagate."""
+        repo = {"codex": self.codex_repo, "opencode": OPENCODE, "qwen-phone": WORKFLOWS}[worker]
+        need = self.destination(repo)
+        if need:
+            return need
+        if worker == "qwen-phone" and not phone_model():
+            return "needs CONDUCTOR_PHONE_MODEL for the phone"
+        if worker != "codex":
+            if "codex-ci" in tags(issue) and optional(
+                    lambda: self.read_codex(datetime.now(timezone.utc)), lane("unknown"))["state"] == "busy":
+                return "Codex may already be taking this issue"
+            return None
+        queue = issue_rows(self, HOME_REPO, "state=open&labels=codex-ci&sort=created&direction=asc")
+        eligible = [item for item in queue if "codex-taken" not in tags(item)]
+        oldest = min(eligible + [issue], key=lambda item: (item["created_at"], item["number"]))
+        if oldest["number"] != issue["number"]:
+            return "Codex queue has an earlier issue"
+        targets = re.findall(r"^Repository:\s*([^\r\n]+)", (issue.get("body") or "").split("\n---\n")[0], re.M)
+        if len(targets) != 1 or targets[0].strip() not in {HOME_REPO, f"{OWNER}/uclrcde"}:
+            return "Codex requires one approved Repository line"
+        return None
+
+    def dispatch(self, worker: str, issue: dict, claim: dict, publish: Callable[[], None]) -> None:
+        """Inputs: Worker, task, dispatch reservation and ledger publisher.
+        Outputs: A workflow run or job issue submission.
+        Errors: GitHub errors propagate for reconciliation."""
+        number = issue["number"]
+        if worker == "codex":
+            self.api(f"{HOME}/issues/{number}/labels", method="POST", data={"labels": ["codex-ci"]})
+            self.gh("workflow", "run", "codex-ci.yml", "--repo", self.codex_repo, "-f", "dry_run=false",
+                    token=self.cross_token if self.codex_repo != HOME_REPO else None)
+            return
+        if "codex-ci" in tags(issue):
+            # The separate scheduled Codex workflow also polls this label.
+            # Keep the milestone task eligible even if the next mutation fails.
+            if "build-task" not in tags(issue):
+                self.api(f"{HOME}/issues/{number}/labels", method="POST", data={"labels": ["build-task"]})
+            self.api(f"{HOME}/issues/{number}/labels/codex-ci", method="DELETE")
+        repo, label = (OPENCODE, "oc-queue") if worker == "opencode" else (WORKFLOWS, "phone-job")
+        ref = f"https://github.com/{HOME_REPO}/issues/{number}"
+        marker = f"<!-- apccs-conductor-task:{number} -->"
+        instruction = f"Build {ref}. Open a draft pull request that closes {ref}."
+        body = (f"{marker}\n\n{instruction}\n\n{issue.get('body') or ''}"
+                if worker == "opencode" else phone_job(number))
+        job = self.api(f"repos/{repo}/issues", method="POST", token=self.cross_token,
+                       data={"title": f"APCCS #{number}: {issue['title']}"[:240], "body": body, "labels": [label]})
+        claim["job"] = job["number"]
+        publish()
+        if worker == "opencode":
+            self.api(f"repos/{repo}/issues/{job['number']}/comments", method="POST",
+                     token=self.cross_token, data={"body": f"/oc {instruction}"})
+
+    def failed_attempt(self, number: int, claim: dict, issue: dict) -> bool:
+        """Inputs: A task issue and its previous dispatch reservation.
+        Outputs: Whether the worker confirmed terminal failure.
+        Errors: Unavailable evidence raises a GitHub error."""
+        worker = claim["worker"]
+        if worker == "codex":
+            if tags(issue) & ACTIVE:
+                return False
+            comments = self.comments(HOME_REPO, number)
+            started = instant(claim["at"])
+            return any(trusted(row) and instant(row.get("created_at"))
+                       and instant(row["created_at"]) >= started
+                       and (RELEASE.search(row.get("body") or "")
+                            or re.match(r"^Codex CI .*released for retry", row.get("body") or ""))
+                       for row in comments)
+        job = claim.get("job")
+        if not job:
+            return False
+        repo = OPENCODE if worker == "opencode" else WORKFLOWS
+        result = self.api(f"repos/{repo}/issues/{job}", **self.cross(repo))
+        if worker == "opencode" and result.get("state") == "open":
+            runs = self.runs(OPENCODE, "opencode.yml")
+            related = [run for run in runs if run.get("display_title") == result.get("title")
+                       and instant(run.get("created_at")) and instant(run["created_at"]) >= instant(claim["at"])]
+            return bool(related and related[0].get("status") == "completed"
+                        and related[0].get("conclusion") in {"failure", "timed_out", "cancelled"})
+        if result.get("state") != "closed":
+            return False
+        if result.get("state_reason") == "not_planned":
+            return True
+        return worker == "qwen-phone" and any(
+            trusted(row) and re.match(r"^(?:refused:|Job failed:|Shell job (?:could not start|timed out|finished: exit [1-9]))",
+                                      row.get("body") or "", re.I)
+            for row in self.comments(repo, job))
+
+
+def choose_route(github: ConductorGitHub, issue: dict, lanes: dict, now: datetime, profile: str, settings: dict, excluded: set[str] | tuple=()) -> tuple[str | None, str | None, str | None]:
+    """Inputs: A task, lane observations, profile and recent failures.
+    Outputs: A lane or waiting reason with optional wake time.
+    Errors: Invalid profiles or unavailable preflight evidence raise."""
+    ids = {"qwen-phone": "phone", "codex": "codex", "opencode": "opencode"}
+    workers = workers_for_profile(
+        [dict(worker, status=lanes[ids[worker["id"]]]["state"])
+         for worker in settings["workers"] if worker["id"] in ids], profile, settings, new_ledger(), now)
+    suitable = [worker for worker in workers if worker["auto_route"] and "code" in worker["kinds"] and worker["id"] not in excluded]
+    reasons = []
+    while (selected := route_task(suitable, "code", now)["worker"]):
+        reason = github.preflight(selected, issue)
+        if reason is None:
+            return selected, None, None
+        reasons.append(reason)
+        suitable = [worker for worker in suitable if worker["id"] != selected]
+    if suitable and not reasons and all(worker["status"] == "out" and
+                                        instant(lanes[ids[worker["id"]]]["reset"]) for worker in suitable):
+        wake, name = min((instant(lanes[ids[worker["id"]]]["reset"]), ids[worker["id"]])
+                         for worker in suitable)
+        return None, f"waiting for {name} until {wake.isoformat()}", wake.isoformat()
+    return None, "; ".join(dict.fromkeys(reasons)) or "waiting for an available build lane", None
+
+
+def tick(github: ConductorGitHub, ledger: ConductorLedger, milestones: list[dict], now: datetime, profile: str="owner", settings: dict | None=None) -> dict:
+    """Inputs: GitHub state, ledger, ordered milestones, time and profile.
+    Outputs: The next decision with a durable dispatch reservation.
+    Errors: Invalid inputs and failed ledger writes propagate."""
+    settings = registry() if settings is None else settings
+    profile_settings(profile, settings)
+    data = ledger.data
+    data.update(ticks=data["ticks"] + 1, at=now.isoformat(), profile=profile, wake=None)
+    stops = github.stops()
+    stop_file = github.stop_file()
+    data["lanes"] = github.lanes(now)
+    data["paused"] = bool(stops or stop_file)
+    data["stop_file"] = stop_file
+
+    def finish(message: str) -> dict:
+        """Inputs: The latest decision text.
+        Outputs: Published ledger state.
+        Errors: GitHub write errors propagate."""
+        data["message"] = message
+        ledger.publish()
+        return data
+
+    if data["paused"]:
+        return finish("Paused by STOP file on main" if stop_file else "Paused by STOP issue")
+
+    data.update(milestone=None, next_task=None)
+    for milestone in milestones:
+        data["milestone"] = {key: milestone[key] for key in ("id", "goal", "status")}
+        if not milestone["tasks"]:
+            return finish("waiting for planned milestone tasks")
+        pending = None
+        for number in milestone["tasks"]:
+            issue = github.issue(number)
+            try:
+                pull_state = github.pull_state(issue)
+            except GitHubError:
+                data["next_task"] = {"number": number, "title": issue["title"]}
+                return finish(f"waiting for pull request status for #{number}")
+            if pull_state != "merged":
+                pending = issue
+                break
+        if pending is None:
+            if milestone["stop_after"]:
+                title = checkpoint_title(milestone)
+                acknowledged = any(row["title"] == title and trusted(row) for row in
+                                   issue_rows(github, HOME_REPO, "state=closed"))
+                if not acknowledged:
+                    github.pause(title, f"Owner review: {milestone['goal']} is complete. Resume to continue.")
+                    data["paused"] = True
+                    return finish(f"Owner review: {milestone['goal']} is complete. Resume to continue.")
+            continue
+
+        data["next_task"] = {"number": pending["number"], "title": pending["title"]}
+        key = str(pending["number"])
+        if pull_state == "open":
+            return finish(f"waiting for the pull request for #{key} to merge")
+        attempts = data["dispatches"].get(key, [])
+        if pending.get("state") != "open" or (not attempts and not tags(pending) & {"build-task", "codex-ci"}):
+            return finish("waiting for an open build-task or codex-ci issue")
+        if not trusted(pending):
+            return finish("waiting for an Owner-approved build issue")
+        if tags(pending) & (ACTIVE | (HELD - {"codex-failed"})) or pending.get("assignees"):
+            return finish("waiting for the existing claim or hold to clear")
+        if attempts and attempts[-1]["status"] != "failed":
+            claim = attempts[-1]
+            if not optional(lambda: github.failed_attempt(pending["number"], claim, pending), False):
+                return finish(f"waiting for #{key} on {claim['worker']}")
+            claim["status"] = "failed"
+        recent_failures = {attempt["worker"] for attempt in attempts
+                           if attempt["status"] == "failed" and now - instant(attempt["at"]) < timedelta(minutes=30)
+                           and data["lanes"].get("phone" if attempt["worker"] == "qwen-phone"
+                                                 else attempt["worker"], {}).get("state") != "out"}
+        worker, reason, wake = choose_route(github, pending, data["lanes"], now, profile, settings, recent_failures)
+        if not worker:
+            data["wake"] = wake
+            return finish(reason)
+        # Recheck immediately before reserving or mutating an issue.
+        if github.stops() or github.stop_file():
+            data["paused"] = True
+            return finish("Paused by STOP")
+        claim = {"worker": worker, "at": now.isoformat(), "status": "reserved"}
+        data["dispatches"][key] = (attempts + [claim])[-6:]
+        data["message"] = f"Dispatch reserved for #{key} on {worker}"
+        ledger.publish()
+        try:
+            github.dispatch(worker, pending, claim, ledger.publish)
+        except GitHubError as error:
+            # A transport failure may have landed remotely. Do not repeat it blindly.
+            if str(error) in {"401", "403", "404", "422", "429"} and not claim.get("job"):
+                claim["status"] = "failed"
+                return finish(f"Dispatch rejected for #{key} on {worker} (HTTP {error})")
+            return finish(f"waiting to confirm dispatch for #{key} on {worker}")
+        claim["status"] = "accepted"
+        return finish(f"Dispatched #{key} on {worker}")
+
+    data["milestone"] = None
+    return finish("finished")
+
+
+def main() -> int:
+    """Inputs: CLI arguments and configured environment.
+    Outputs: Process status and the latest tick result.
+    Errors: Unavailable data or invalid configuration returns one."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--scheduled", action="store_true")
+    args = parser.parse_args()
+    profile = os.environ.get("APCCS_PROFILE", "owner")
+    try:
+        milestones = parse_milestones(PLAN.read_text(encoding="utf-8"))
+        github = ConductorGitHub(args.scheduled)
+        ledger = ConductorLedger(github).load(create=True)
+        data = tick(github, ledger, milestones, datetime.now(timezone.utc), profile)
+    except (GitHubError, OSError, ValueError) as error:
+        print(f"Conductor tick unavailable ({type(error).__name__}).")
+        return 1
+    print(data["message"])
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
