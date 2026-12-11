@@ -1,0 +1,58 @@
+{
+  "profiles": [
+    {
+      "route": "codex-ci",
+      "model": "codex-ci",
+      "name": "Codex CI",
+      "scores": [],
+      "context_limit": null,
+      "failures": [],
+      "sources": []
+    },
+    {
+      "route": "qwen-phone",
+      "model": "qwen4",
+      "name": "Local Qwen (phone)",
+      "scores": [],
+      "context_limit": null,
+      "failures": [],
+      "sources": []
+    },
+    {
+      "route": "qwen-laptop",
+      "model": "qwen4",
+      "name": "Local Qwen (laptop)",
+      "scores": [],
+      "context_limit": null,
+      "failures": [],
+      "sources": []
+    },
+    {
+      "route": "muse",
+      "model": "muse",
+      "name": "Muse",
+      "scores": [],
+      "context_limit": null,
+      "failures": [],
+      "sources": []
+    }
+  ],
+  "unresolved_inventory": [
+    {
+      "route": "opencode",
+      "known_providers": [
+        "NVIDIA NIM",
+        "SambaNova Cloud",
+        "Groq"
+      ],
+      "source": "plan/USAGE.md",
+      "model_roster": "Read model IDs from the configured B2 ladder."
+    },
+    {
+      "route": "omniroute",
+      "known_providers": [],
+      "source": null,
+      "model_roster": "Read provider-and-model routes from the configured B2 ladder."
+    }
+  ]
+}

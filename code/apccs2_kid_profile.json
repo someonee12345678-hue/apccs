@@ -1,0 +1,8 @@
+{
+  "profiles": {
+    "kid": {
+      "monthly_tokens": 200000000,
+      "model_allowlist": []
+    }
+  }
+}

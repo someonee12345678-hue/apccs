@@ -395,3 +395,123 @@ def route_job(conn: sqlite3.Connection, job: dict, ladder: dict, budget_settings
     return {"mode": "ROUTER_ON", "proposal": proposal,
             "chosen": {"route": proposal["proposed"], "model": proposal["model"]},
             "line": "Chosen: " + proposal["proposed"] + " (" + proposal["rung"] + ")."}
+
+
+from os import environ
+from pathlib import Path
+
+from apccs2_kid_models import DEFAULT_MODELS, DEFAULT_POLICY, kid_model_pairs
+
+
+def route_measured_job(conn: sqlite3.Connection, job: dict, ladder: dict, budget_settings: dict,
+                       router_settings: dict, at: str, *, profiles: list[dict], task_kind: str,
+                       stack: str, floor: float = 0.8, failed: tuple[tuple[str, str], ...] = (),
+                       profile: str | None = None, models_path: str | Path = DEFAULT_MODELS,
+                       policy_path: str | Path = DEFAULT_POLICY) -> dict:
+    """Propose a measured route using the existing B2 eligibility and watch-only rules.
+
+    Supply failed route/model pairs in attempt order. Escalation only considers
+    entries past the last failed tier in the same task's cost ordering.
+
+    Inputs: B2 job inputs, route profiles, task category and prior failed tiers.
+    Outputs: Measured proposal and chosen tier when enabled.
+    Errors: Invalid settings, attempt history or database operations raise.
+    """
+    from apccs2_capability import playbook
+
+    if isinstance(floor, bool) or not isinstance(floor, (int, float)) or not 0 <= floor <= 1:
+        raise _fail("RL_BAD_FLOOR", "floor must be between 0 and 1")
+    if any(not isinstance(value, str) or not value.strip() for value in (task_kind, stack)):
+        raise _fail("RL_BAD_TASK", "task kind and stack are required")
+    _check_db(conn)
+    _check_time(at, "RL_BAD_TIME")
+    if not isinstance(router_settings, dict) or set(router_settings) - {"router_choice"}:
+        raise _fail("RL_BAD_SETTINGS", "router_settings may hold only router_choice")
+    choice = router_settings.get("router_choice", "OFF")
+    if choice not in ("OFF", "ON"):
+        raise _fail("RL_BAD_SETTINGS", "router_choice must be OFF or ON")
+    rating = rate_job(job)
+    routes = _checked_ladder(ladder)
+    kid = environ.get("APCCS_PROFILE") == "kid" or profile == "kid"
+    approved = kid_model_pairs(models_path, policy_path) if kid else None
+    indexed = {(profile["route"], profile["model"]): profile for profile in profiles}
+    candidates = []
+    for route in routes:
+        if route["paid"]:
+            continue
+        for model in route["models"]:
+            key = (route["route"], model)
+            if approved is not None and key not in approved:
+                continue
+            profile = indexed.get(key)
+            if profile is None:
+                continue
+            score = next((row for row in profile["scores"]
+                          if row["task_kind"] == task_kind and row["stack"] == stack), None)
+            if score is not None and score["success_rate"] is not None and score["success_rate"] >= floor:
+                candidates.append((key, {**route, "models": [model]}, profile, score))
+    if candidates and all(item[3]["cost"] is not None for item in candidates):
+        candidates.sort(key=lambda item: item[3]["cost"])
+    ordered = [item[0] for item in candidates]
+    if any(key not in ordered for key in failed):
+        raise _fail("RL_BAD_ATTEMPTS", "failed tiers must belong to the same task's measured ladder")
+    positions = [ordered.index(key) for key in failed]
+    if positions != sorted(set(positions)):
+        raise _fail("RL_BAD_ATTEMPTS", "failed tiers must be in escalation order without repeats")
+    status = budget.read_budget_status(conn, budget_settings, at)
+    selected = None
+    skipped = []
+    start = positions[-1] + 1 if positions else 0
+    for key, route, profile, score in candidates[start:]:
+        left = {row["model"]: row for row in status["routes"] if row["route"] == key[0]}
+        reason = _skip_reason(route, rating, left)
+        if reason is None and profile["context_limit"] is not None:
+            if rating["total_tokens"] > profile["context_limit"]:
+                reason = "measured context limit"
+        if reason is None:
+            selected = {"route": key[0], "model": key[1], "rung": route["rung"],
+                        "playbook": playbook(profile, task_kind, stack), "score": score}
+            break
+        skipped.append({"route": key[0], "model": key[1], "reason": reason})
+    for statement in TABLES_SQL:
+        conn.execute(statement)
+    proposed, model = (selected["route"], selected["model"]) if selected else (None, None)
+    cursor = conn.execute("INSERT INTO rl_proposals(job_id, proposed, model, skipped_json, flags_json, at) "
+                          "VALUES (?, ?, ?, ?, ?, ?)",
+                          (rating["job_id"], proposed, model, _canonical(skipped), "[]", at))
+    conn.commit()
+    return {"mode": "ROUTER_ON" if choice == "ON" else "WATCH_ONLY",
+            "proposal_id": cursor.lastrowid, "proposal": selected, "skipped": skipped,
+            "chosen": selected if choice == "ON" else None}
+
+
+_route_job_without_measurements = route_job
+
+
+def route_job(conn: sqlite3.Connection, job: dict, ladder: dict, budget_settings: dict,
+              router_settings: dict, at: str, *, measurement: dict | None = None,
+              profile: str | None = None, models_path: str | Path = DEFAULT_MODELS,
+              policy_path: str | Path = DEFAULT_POLICY) -> dict:
+    """Route through B2 with optional task, stack, profiles and failed-tier history.
+
+    Inputs: Standard B2 job, optional measurements and trusted kid policy paths.
+    Outputs: Watch-only proposal or chosen route.
+    Errors: Invalid input or database operations raise.
+    """
+    kid = environ.get("APCCS_PROFILE") == "kid" or profile == "kid"
+    if measurement is not None:
+        return route_measured_job(conn, job, ladder, budget_settings, router_settings, at,
+                                  profile=profile, models_path=models_path, policy_path=policy_path,
+                                  **measurement)
+    if kid:
+        approved = kid_model_pairs(models_path, policy_path)
+        routes = []
+        for route in _checked_ladder(ladder):
+            models = [model for model in route["models"] if (route["route"], model) in approved]
+            if models and not route["paid"]:
+                routes.append(dict(route, models=models))
+        if not routes:
+            return {"mode": "BLOCKED", "proposal": None, "chosen": None, "line": NO_ROUTE_LINE}
+        ladder = {"routes": routes, "paid_routes": [],
+                  "routes_without_record": [row["route"] for row in routes if row["route_record"] is None]}
+    return _route_job_without_measurements(conn, job, ladder, budget_settings, router_settings, at)
