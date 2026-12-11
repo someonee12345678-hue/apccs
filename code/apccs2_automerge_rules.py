@@ -697,3 +697,90 @@ def run_builder_merges(github: GitHub, repo: str, *, legacy_gate: bool = False,
             except (GitHubError, subprocess.TimeoutExpired) as error:
                 print(f"#{number} — post-merge operation failed: {error}")
         return
+
+
+_RUN_BUILDER_MERGES = run_builder_merges
+
+
+class _DoneCheckMergeClient:
+    """Keep the existing merge policy and filter its candidates by completion evidence."""
+
+    def __init__(self, github, repo, assess, dry_run):
+        self.github = github
+        self.repo = repo
+        self.assess = assess
+        self.dry_run = dry_run
+        self.assessed = {}
+
+    def pages(self, path: str, key: str | None = None) -> list[dict]:
+        """Inputs: GitHub listing path and optional key. Outputs: Eligible records.
+        Errors: GitHub listing failures propagate.
+        """
+        rows = self.github.pages(path, key)
+        if path != "pulls?state=open&base=main&per_page=100":
+            return rows
+        return [row for row in rows if self.complete(row["number"])]
+
+    def complete(self, number: int) -> bool:
+        """Inputs: Open PR number. Outputs: Whether the assessed revision can proceed.
+        Errors: Unavailable evidence blocks the PR.
+        """
+        try:
+            pull = self.github.request("GET", f"pulls/{number}")
+            if pull["state"] != "open" or pull["base"]["ref"] != "main" or not same_repo_builder(pull, self.repo):
+                return False
+            files = pull_files(self.github, pull)
+            fresh = self.github.request("GET", f"pulls/{number}")
+            if self.snapshot(fresh) != self.snapshot(pull):
+                return False
+            result = self.assess(
+                self.github, self.repo, fresh, files, dry_run=self.dry_run,
+                stopped=bool(stop_reason(self.github)) or batch_held(fresh) or fresh.get("draft", False),
+                profile=os.environ.get("APCCS_PROFILE", "owner").strip().casefold())
+            print(f"#{number} — Done-check {result['verdict']}: {result['reason']}")
+            if result["verdict"] == "complete":
+                self.assessed[number] = self.snapshot(fresh)
+                return True
+        except (GitHubError, subprocess.TimeoutExpired, ValueError) as error:
+            print(f"#{number} — Done-check blocked: {error}")
+        return False
+
+    @staticmethod
+    def snapshot(pull: dict) -> tuple:
+        """Inputs: PR metadata. Outputs: Evidence-bearing fields. Errors: Missing metadata."""
+        return (pull_revision(pull), pull["state"], pull.get("title"), pull.get("body"))
+
+    def request(self, method: str, path: str, *args: object, **kwargs: object) -> dict | list | None:
+        """Inputs: A GitHub request. Outputs: API response.
+        Errors: Stale evidence and request failures propagate.
+        """
+        match = re.fullmatch(r"pulls/([0-9]+)(/merge)?", path)
+        if match and int(match[1]) in self.assessed:
+            snapshot = self.assessed[int(match[1])]
+            if method == "PUT" and match[2]:
+                fresh = self.github.request("GET", f"pulls/{match[1]}")
+                if self.snapshot(fresh) != snapshot:
+                    raise GitHubError("Done-check evidence changed before merge")
+            if method == "GET" and not match[2]:
+                pull = self.github.request(method, path, *args, **kwargs)
+                if self.snapshot(pull) != snapshot:
+                    raise GitHubError("Done-check evidence changed during merge evaluation")
+                return pull
+        return self.github.request(method, path, *args, **kwargs)
+
+
+def run_builder_merges(github: GitHub, repo: str, *, legacy_gate: bool = False,
+                       dry_run: bool = False, verified_main: str | None = None) -> None:
+    """Inputs: Repository client, gate mode and verified main revision.
+    Outputs: Existing merge policy runs against eligible, assessed pull requests.
+    Errors: Missing checker code blocks the legacy gate.
+    """
+    try:
+        from apccs2_donecheck import assess_pull
+    except ModuleNotFoundError as error:
+        if not legacy_gate or error.name != "apccs2_donecheck":
+            raise
+        print("Done-check requires the full checkout. The Conductor merge job handles builder PRs.")
+        return
+    checked = _DoneCheckMergeClient(github, repo, assess_pull, dry_run)
+    _RUN_BUILDER_MERGES(checked, repo, legacy_gate=legacy_gate, dry_run=dry_run, verified_main=verified_main)

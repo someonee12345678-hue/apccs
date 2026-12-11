@@ -2214,3 +2214,39 @@ def handle_mission_request(config: dict, request_dict: dict, now: datetime|None=
         return _blocked(503, "Worker health is unavailable")
     snapshot = {key: data.get(key) for key in ("health", "canary_tokens", "canary_cards", "context")}
     return _response(200, snapshot, extra={"Cache-Control": "no-store"})
+
+
+class MissionScreens(MissionScreens):
+    """Expose builder completion verdicts alongside the existing screen data."""
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.donecheck_profile = _active_profile(config)
+        self.donecheck_cache = None
+        self.donecheck_read_at = None
+
+    def get(self, now: datetime, project: str, force: bool) -> dict:
+        """Inputs: Time, project and refresh flag. Outputs: Builder verdict summary.
+        Errors: GitHub unavailability falls back to cached results.
+        """
+        from urllib.parse import quote
+
+        from apccs2_donecheck import summarize_comments
+
+        result = super().get(now, project, force)
+        if project not in ("", "apccs"):
+            return result
+        if (self.donecheck_read_at is None or force or
+                now - self.donecheck_read_at >= REFRESH):
+            self.donecheck_read_at = now
+            since = (now - timedelta(days=30)).isoformat()
+            try:
+                self.donecheck_cache = pages(
+                    self.factory(), f"/repos/{OWNER}/apccs/issues/comments?"
+                    f"since={quote(since, safe='')}")
+            except (GitHubAccessDenied, GitHubUnavailable, TypeError, ValueError, KeyError):
+                pass
+        if self.donecheck_cache is not None:
+            result["done_check"] = summarize_comments(
+                self.donecheck_cache, now, kid=self.donecheck_profile == "kid")
+        return result

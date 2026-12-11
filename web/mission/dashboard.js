@@ -1173,3 +1173,23 @@ window.setInterval(() => {
   if (!document.hidden) refreshWorkerHealth();
 }, REFRESH_MS);
 refreshButton?.addEventListener("click", refreshWorkerHealth);
+
+
+const drawLaneWithActivity = drawLane;
+drawLane = function (parent, data, id, now) {
+  drawLaneWithActivity(parent, data, id, now);
+  const check = id === "builder" && data.done_check;
+  if (!check) return;
+  const lane = parent.lastElementChild;
+  element(lane, "p", "Done-check today · " + ["complete", "partial", "failed"]
+    .map(verdict => check.counts[verdict] + " " + verdict).join(" · "));
+  const missing = check.still_to_do ?? check.latest_partial;
+  if (missing?.length) {
+    element(lane, "p", check.still_to_do ? "Still to do" : "Latest partial");
+    const list = element(lane, "ul", "", "items");
+    for (const item of missing) element(list, "li", item);
+  }
+  for (const [builder, state] of Object.entries(check.canary)) {
+    if (state.alarm) element(lane, "p", "Done-check canary alarm · " + builder, "notice");
+  }
+};
