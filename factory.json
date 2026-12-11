@@ -1,0 +1,7 @@
+{
+  "image": {"dockerfile": "factory/Dockerfile", "context": "factory"},
+  "steps": [
+    {"name": "frozen files and all tests", "run": ["python3", "-I", "tools/run_all_tests.py"],
+     "success_text": "SAFE TO MERGE", "timeout": 1500}
+  ]
+}
