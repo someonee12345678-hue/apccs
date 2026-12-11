@@ -2457,8 +2457,8 @@ def _panel_asset(config: dict, method: str, path: str) -> dict:
         return _blocked(500, problem)
     if method != "GET":
         return _blocked(405, "Method refused", {"Allow": "GET"})
-    web = _web_dir(config)
-    folder = web / "panels"
+    web = _web_dir(config).absolute()
+    folder = web.parent / "mission_panels"
     target = folder / path.rsplit("/", 1)[1]
     try:
         if web.is_symlink() or folder.is_symlink() or target.is_symlink():

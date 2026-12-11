@@ -109,10 +109,23 @@ class MissionPanelsTests(unittest.TestCase):
 
     def test_agents_directs_future_panels_to_the_plugin_folders(self) -> None:
         """Inputs: AGENTS.md. Outputs: policy line verification. Errors: failed assertions."""
-        line = ("New Mission Control features go in code/apccs2_panels/ and web/mission/panels/ "
+        line = ("New Mission Control features go in code/apccs2_panels/ and web/mission_panels/ "
                 "— do not append to apccs_mission_server.py or dashboard.js.")
         self.assertIn(line, (ROOT / "AGENTS.md").read_text(encoding="utf-8").splitlines())
 
+    def test_panel_scripts_use_sibling_of_configured_web_dir(self) -> None:
+        """Inputs: configured asset folders. Outputs: sibling script served or 404.
+
+        Errors: failed assertions. Uses real repository folders only, so the test writes no files.
+        """
+        name = "about-this-build.js"
+        path = "/panels/" + name
+        self.assertFalse((ROOT / "web" / "mission" / "panels").exists())
+        served = self.request(path, config=dict(self.config(), web_dir=ROOT / "web" / "custom"))
+        self.assertEqual(served["http_status"], 200)
+        self.assertEqual(served["body"], (ROOT / "web" / "mission_panels" / name).read_text(encoding="utf-8"))
+        missing = self.request(path, config=dict(self.config(), web_dir=ROOT / "code" / "custom"))
+        self.assertEqual(missing["http_status"], 404)
 
 if __name__ == "__main__":
     unittest.main()
