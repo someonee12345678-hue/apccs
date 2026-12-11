@@ -674,5 +674,138 @@ class MissionControlScreenTests(unittest.TestCase):
         self.assertEqual(data["logs"][-1]["title"], "Build APK")
 
 
+class MissionVersionTests(unittest.TestCase):
+    print("Canary check: Mission Control shows checkout freshness")
+
+    def _git(self, root: Path, *args: str) -> str:
+        return subprocess.run(["git", "-C", str(root), *args], check=True,
+                              capture_output=True, text=True).stdout.strip()
+
+    def _init_checkout(self, root: Path) -> str:
+        self._git(root, "init", "-q")
+        self._git(root, "-c", "user.name=Test", "-c", "user.email=person@example.com",
+                 "commit", "--allow-empty", "-qm", "Initial checkout")
+        return self._git(root, "rev-parse", "HEAD")
+
+    def test_349_1_running_commit_refresh_and_offline(self) -> None:
+        """Inputs: a changing checkout and main. Outputs: cached, behind and offline assertions. Errors: assertion failure."""
+        from apccs2_mission_versions import MissionVersions
+
+        class Offline(Exception):
+            pass
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            original = self._init_checkout(root)
+
+            class GitHubFixture:
+                remote = original
+
+                def get(self, endpoint: str) -> dict | list:
+                    """Inputs: endpoint. Outputs: fixture response. Errors: simulated GitHub outage."""
+                    if self.remote is None:
+                        raise Offline
+                    if "/git/ref/" not in endpoint:
+                        return []
+                    return {"object": {"sha": self.remote}}
+
+            github = GitHubFixture()
+            versions = MissionVersions(root, lambda: root / "bridge-status.json",
+                                       lambda: github, Offline, "owner")
+            first = versions.get(NOW)
+            self.assertEqual(first["mission"]["state"], "current")
+            self._git(root, "-c", "user.name=Test", "-c", "user.email=person@example.com",
+                     "commit", "--allow-empty", "-qm", "Checkout updated")
+            github.remote = self._git(root, "rev-parse", "HEAD")
+            self.assertEqual(versions.get(NOW + timedelta(minutes=1)), first)
+            checked = NOW + timedelta(minutes=1)
+            refreshed = versions.get(checked, force=True)
+            self.assertEqual(refreshed["mission"]["state"], "behind")
+            self.assertEqual(refreshed["mission"]["running"], original)
+            github.remote = None
+            offline = versions.get(checked + timedelta(minutes=5))
+            self.assertEqual(offline["mission"]["state"], "offline")
+            self.assertEqual(offline["mission"]["checked_at"], checked.isoformat())
+
+    def test_349_2_runner_report_and_bridge_heartbeat(self) -> None:
+        """Inputs: runner reports and heartbeat. Outputs: status and freshness assertions. Errors: assertion failure."""
+        from apccs2_mission_versions import MissionVersions
+
+        runner = "a" * 40
+        bridge = "b" * 40
+
+        class GitHubFixture:
+            def get(self, endpoint: str) -> dict | list:
+                """Inputs: endpoint. Outputs: fixture response. Errors: none."""
+                if "/Opencode-/" in endpoint:
+                    return {"object": {"sha": runner}}
+                if "/deepseek-phone-bridge/" in endpoint:
+                    return {"object": {"sha": "c" * 40}}
+                if "/issues/7/comments" in endpoint:
+                    return [
+                        {"user": {"login": "owner"}, "body": "Running runner code: " + runner[:7],
+                         "created_at": NOW.isoformat()},
+                        {"user": {"login": "someone-else"}, "body": "Running runner code: ddddddd"},
+                    ]
+                if "/issues?" in endpoint:
+                    return [{"number": 7, "body": "JOB: status"}]
+                return {}
+
+        with _made_up_config(with_cache=False) as (_, root):
+            heartbeat = root / "bridge-status.json"
+            with open("bridge-status.json", "w", encoding="utf-8") as handle:
+                json.dump({"updated_at": NOW.timestamp(), "failure_streak": 0,
+                           "commit": bridge[:10]}, handle)
+            versions = MissionVersions(root, lambda: heartbeat, GitHubFixture, OSError, "owner")
+            result = versions.get(NOW)
+            self.assertEqual(result["runner"]["state"], "current")
+            self.assertEqual(result["runner"]["reported_at"], NOW.isoformat())
+            self.assertEqual(result["bridge"]["state"], "behind")
+            result = versions.get(NOW + timedelta(minutes=10))
+            self.assertEqual(result["bridge"]["state"], "offline")
+            self.assertEqual(result["bridge"]["checked_at"], NOW.isoformat())
+            with open("bridge-status.json", "w", encoding="utf-8") as handle:
+                handle.write("{")
+            self.assertEqual(versions.get(NOW, force=True)["bridge"]["state"], "unavailable")
+
+    def test_349_3_merge_requires_checkout_ancestry(self) -> None:
+        """Inputs: real local revisions. Outputs: merge ancestry assertions. Errors: assertion failure."""
+        from apccs2_mission_versions import merged_pull_state
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            previous = self._init_checkout(root)
+            self._git(root, "-c", "user.name=Test", "-c", "user.email=person@example.com",
+                     "commit", "--allow-empty", "-qm", "Merge")
+            merged = self._git(root, "rev-parse", "HEAD")
+            self._git(root, "-c", "user.name=Test", "-c", "user.email=person@example.com",
+                     "commit", "--allow-empty", "-qm", "Later change")
+            head = self._git(root, "rev-parse", "HEAD")
+            self.assertEqual(merged_pull_state(root, head, merged), "merged ✓ (pulled)")
+            self.assertEqual(merged_pull_state(root, previous, merged), "merged, not pulled yet")
+            self.assertEqual(merged_pull_state(root, None, merged), "merged · pull status unavailable")
+            pull = {"number": 7, "head": {}, "base": {"ref": "main"}, "merged_at": NOW.isoformat(),
+                    "merge_commit_sha": merged}
+            self.assertEqual(server_module.row("apccs", pull, "Merged")["merge_commit"], merged)
+            pull["base"]["ref"] = "feature"
+            self.assertNotIn("merge_commit", server_module.row("apccs", pull, "Merged"))
+
+    def test_349_4_versions_route_refresh_and_refusals(self) -> None:
+        """Inputs: allowed and refused requests. Outputs: route assertions. Errors: assertion failure."""
+        class VersionsFixture:
+            def get(self, now: datetime, force: bool = False) -> dict:
+                """Inputs: request time and refresh flag. Outputs: refresh flag. Errors: none."""
+                return {"forced": force}
+
+        config = {"screens": server_module.MissionScreens({}), "versions": VersionsFixture()}
+        request = {"path": "/api/mission/versions?refresh=1", "method": "GET",
+                   "headers": {"Host": "127.0.0.1"}, "client_ip": "127.0.0.1"}
+        response = handle_mission_request(config, request, NOW)
+        self.assertEqual((response["http_status"], response["body"]), (200, {"forced": True}))
+        self.assertEqual(response["headers"]["Cache-Control"], "no-store")
+        self.assertEqual(handle_mission_request(config, dict(request, method="POST"), NOW)["http_status"], 405)
+        self.assertEqual(handle_mission_request(config, dict(request, client_ip="127.0.0.2"), NOW)["http_status"], 403)
+
+
 if __name__ == "__main__":
     unittest.main()
