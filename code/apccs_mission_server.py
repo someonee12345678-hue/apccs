@@ -2147,3 +2147,44 @@ def run_mission_server(config: dict, host: str = "127.0.0.1", port: int = DEFAUL
         return _VERSION_RUN(dict(config, versions=versions), host, port, ready_event)
     finally:
         stopped.set()
+
+
+from apccs2_fixit_loop import snapshot as fixit_v2_snapshot, sweep as fixit_v2_sweep
+
+
+class MissionFixit(MissionFixit):
+    """Read and refresh the v2 ledger through the existing Fix-it endpoint."""
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.controller = config.get("fixit_verification_controller")
+        self.candidate_author = config.get("fixit_opencode_author")
+        self.codex_dispatch = config.get("fixit_owner_codex_dispatch")
+
+    def monitor(self, stopped: threading.Event) -> None:
+        """Inputs: Mission server stop event. Outputs: updated Fix-it ledger view.
+        Errors: GitHub and configuration failures become a dashboard status.
+        """
+        while not stopped.is_set():
+            started = datetime.now(timezone.utc)
+            try:
+                self.data = fixit_v2_sweep(
+                    self.github(), started, self.profile, self.settings,
+                    controller=self.controller, candidate_author=self.candidate_author,
+                    codex_dispatch=self.codex_dispatch,
+                )
+                self.problem = None
+            except (fixit.GitHubError, OSError, ValueError, KeyError):
+                self.problem = "Fix-it sweep unavailable. Showing the last saved result."
+                try:
+                    self.data = fixit.Ledger(self.github()).load().data
+                except (fixit.GitHubError, OSError, ValueError):
+                    pass
+            elapsed = (datetime.now(timezone.utc) - started).total_seconds()
+            stopped.wait(max(0, 15 * 60 - elapsed))
+
+    def snapshot(self, now: datetime) -> dict:
+        """Inputs: display time. Outputs: recent attempts and source status.
+        Errors: invalid ledger or profile configuration raises.
+        """
+        return dict(fixit_v2_snapshot(self.data, now, self.profile, self.settings), problem=self.problem)

@@ -1037,3 +1037,35 @@ window.setInterval(() => {
 }, REFRESH_MS);
 
 import("./versions.js").catch(() => {});
+
+
+const drawFixitFailures = drawFixit;
+drawFixit = function () {
+  drawFixitFailures();
+  const attempts = fixitData?.attempts;
+  if (!attempts?.length) return;
+  const page = document.getElementById("fix-it");
+  if (!page) return;
+
+  element(page, "h3", "Repair attempts");
+  for (const attempt of attempts) {
+    const card = element(page, "article", "", "item");
+    element(card, "h4", attempt.repo + " #" + attempt.pr);
+    element(card, "p", [attempt.outcome, attempt.lane, time(attempt.at),
+      "Cost · $" + attempt.cost_usd].join(" · "), "item-meta");
+    element(card, "p", attempt.reason);
+    if (attempt.probes != null) element(card, "p", attempt.probes + " CI rechecks");
+    if (attempt.reported_usage != null) {
+      element(card, "p", "Reported usage · " + attempt.reported_usage + " " + attempt.usage_unit);
+    } else if (attempt.lane !== "plain") {
+      element(card, "p", "Runner usage unavailable");
+    }
+    if (attempt.diagnosis) element(card, "p", attempt.diagnosis);
+    for (const [url, label] of [[attempt.url, "Open repair task"],
+      [attempt.suggestion, "Open GitHub suggestion"]]) {
+      if (typeof url === "string" && /^https:\/\/github\.com\//i.test(url)) {
+        element(card, "a", label).href = url;
+      }
+    }
+  }
+};

@@ -1,5 +1,9 @@
 name: Fix-it sweep
 on:
+  # Event first (RULEBOOK item 19): sweep right after a test run finishes; the clock is a backup.
+  workflow_run:
+    workflows: ["APCCS tests"]
+    types: [completed]
   schedule:
     - cron: '*/30 * * * *'
   workflow_dispatch:
@@ -27,4 +31,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           FIXIT_READ_TOKEN: ${{ secrets.FIXIT_READ_TOKEN }}
           APCCS_PROFILE: ${{ vars.APCCS_PROFILE || 'owner' }}
-        run: python3 code/apccs2_fixit.py --scheduled
+        run: python3 code/apccs2_fixit_loop.py --scheduled
