@@ -1020,3 +1020,159 @@ def tick(github: ConductorGitHub, ledger: ConductorLedger, milestones: list[dict
         context = github.context.snapshot()
         ledger.data["context"] = {key: rows[-40:] for key, rows in context.items()}
     return _base_tick(github, ledger, milestones, now, profile, settings)
+
+
+# Job fit wraps the existing dispatch and monitor adapters.
+from contextvars import ContextVar
+import apccs2_fit_scan as fit_scan
+from apccs2_context import NeedsSplit, Split, Work, prepare
+
+_fit_client = ConductorGitHub
+_before_fit_tick = tick
+_before_fit_phone = phone_job
+_phone_steps = ContextVar("phone_steps", default="")
+
+
+def phone_job(number: int) -> str:
+    """Inputs: number. Outputs: Shell job with steps quoted inside the model prompt.
+    Errors: Invalid inputs or unavailable GitHub data."""
+    body = _before_fit_phone(number)
+    if _phone_steps.get():
+        body = body.removesuffix("\n```") + shlex.quote("\n" + _phone_steps.get()) + "\n```"
+    return body
+
+
+def fit_setup(client: object, worker: str, issue: dict, needs: dict, result: dict) -> None:
+    """Inputs: client, worker, issue, needs, result. Outputs: Setup attempt or split guidance.
+    Errors: Invalid inputs or unavailable GitHub data."""
+    for finding in result["missing"]:
+        if finding["kind"] == "harness":
+            from apccs2_harness import refresh
+            folder = needs["project"]
+            acceptance = vars(client).get("acceptance_commands", {}).get(folder)
+            if acceptance:
+                state = refresh(folder, folder.name, acceptance)
+                if state == "rejected":
+                    result["line"] = "The project failed its staged harness acceptance check."
+            else:
+                result["line"] = "Harness setup needs a trusted project acceptance command."
+        elif finding["kind"] == "tool" and finding["fix"]:
+            if hasattr(client, "install_tool"):
+                client.install_tool(worker, finding["fix"])
+            else:
+                result["line"] = f"The runner needs to install {finding['need']} before dispatch."
+        elif finding["kind"] == "context":
+            if isinstance(client, MonitoredConductor):
+                _monitor_preflight(client, worker, issue)
+                continue
+            units = [Work(part, (), ()) for part in issue["body"].split("\n\n") if part.strip()]
+            limit = fit_scan.fit.lane_supply(worker)["max_context"]
+            try:
+                decision = prepare(units, {}, "", None, limit)
+            except NeedsSplit as error:
+                result["line"] = str(error)
+                continue
+            if isinstance(decision, Split):
+                result["line"] = f"Split this job into {len(decision.parts)} smaller tasks before dispatch."
+                if hasattr(client, "accept_split"):
+                    client.accept_split(issue, decision.parts)
+
+
+_monitor_preflight = MonitoredConductor.preflight
+_before_fit_telemetry = ConductorGitHub.telemetry
+_before_fit_comments = ConductorGitHub.comments
+
+
+def _fit_comments(self, repo: str, number: int) -> list:
+    """Inputs: repo, number. Outputs: Comments and the latest reported tool names.
+    Errors: Invalid inputs or unavailable GitHub data."""
+    rows = _before_fit_comments(self, repo, number)
+    if repo == OPENCODE:
+        snapshots = [r for r in rows if trusted(r) and (r.get("body") or "").startswith(TELEMETRY_MARKER)]
+        if snapshots:
+            newest = max(snapshots, key=lambda r: r.get("updated_at") or r.get("created_at") or "")
+            match = re.search(r"(?im)^tools:[ \t]*(.*)$", newest["body"])
+            self.reported_tools = set(re.findall(fit_scan.fit.TOOL, match[1])) if match else None
+    return rows
+
+
+def _fit_telemetry(self, now: datetime) -> tuple:
+    """Inputs: now. Outputs: Provider status and fresh phone inventory.
+    Errors: Invalid inputs or unavailable GitHub data."""
+    self.reported_tools = None
+    providers, fresh = _before_fit_telemetry(self, now)
+    self.phone_tools = self.reported_tools if fresh else None
+    return providers, fresh
+
+
+ConductorGitHub.comments = _fit_comments
+ConductorGitHub.telemetry = _fit_telemetry
+
+
+def fit_preflight(previous: Callable) -> Callable:
+    """Inputs: previous. Outputs: Worker eligibility wrapper.
+    Errors: None."""
+    def preflight(self: ConductorGitHub, worker: str, issue: dict) -> str | None:
+        """Inputs: worker, issue. Outputs: Blocking reason or prepared worker.
+        Errors: Invalid inputs or unavailable GitHub data."""
+        if "codex-taken" in tags(issue):
+            return "Codex has taken this job."
+        rows = vars(self).get("fit_comments", {}).get(issue["number"], [])
+        needs, result = fit_scan.verdict(self, issue, worker, rows)
+        if result["verdict"] == "SETUP":
+            fit_setup(self, worker, issue, needs, result)
+        if result["verdict"] != "READY":
+            fit_scan.record_gap(self, issue["number"], result)
+            return result["line"]
+        reason = previous(self, worker, issue)
+        if reason is None:
+            self.fit_ready = (issue["number"], worker, result)
+        return reason
+    return preflight
+
+
+def fit_dispatch(previous: Callable) -> Callable:
+    """Inputs: previous. Outputs: Dispatch wrapper with playbook support.
+    Errors: None."""
+    def dispatch(self: ConductorGitHub, worker: str, issue: dict, claim: dict, publish: Callable) -> None:
+        """Inputs: worker, issue, claim, publish. Outputs: Published job with fit instructions.
+        Errors: Invalid inputs or unavailable GitHub data."""
+        ready = vars(self).get("fit_ready", None)
+        if not ready or ready[:2] != (issue["number"], worker):
+            return previous(self, worker, issue, claim, publish)
+        result = ready[2]
+        steps = result["playbook"]
+        if worker == "codex":
+            if "codex-taken" in tags(self.issue(issue["number"])):
+                raise GitHubError("Codex has already taken this issue")
+            fit_scan.comment(self, issue["number"], self.comments(HOME_REPO, issue["number"]),
+                             (result["line"] + "\n" + steps).strip())
+        elif steps:
+            issue = dict(issue, body=steps + "\n\n" + (issue.get("body") or ""))
+        token = _phone_steps.set(steps)
+        try:
+            return previous(self, worker, issue, claim, publish)
+        finally:
+            _phone_steps.reset(token)
+    return dispatch
+
+
+for _adapter in (ConductorGitHub, MonitoredConductor):
+    _adapter.preflight = fit_preflight(_adapter.preflight)
+    _adapter.dispatch = fit_dispatch(_adapter.dispatch)
+
+
+def tick(github: ConductorGitHub, ledger: ConductorLedger, milestones: list[dict], now: datetime,
+         profile: str = "owner", settings: dict | None = None) -> dict:
+    """Inputs: github, ledger, milestones, now, profile, settings. Outputs: Conductor decision after queue reconciliation.
+    Errors: Invalid inputs or unavailable GitHub data."""
+    if isinstance(github, _fit_client) and not (github.stops() or github.stop_file()):
+        github.phone_tools = None
+        optional(lambda: github.telemetry(now), None)
+        github.defer_fit_log = True
+        fit_scan.scan(github, now, trusted, fit_setup)
+        outcome = _before_fit_tick(github, ledger, milestones, now, profile, settings)
+        if not outcome.get("paused"):
+            fit_scan.publish_gaps(github)
+        return outcome
+    return _before_fit_tick(github, ledger, milestones, now, profile, settings)
