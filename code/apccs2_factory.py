@@ -183,12 +183,42 @@ def image_tag(repo_dir: Path, spec: dict) -> str:
     dockerfile = repo_dir / spec["image"]["dockerfile"]
     digest.update(dockerfile.read_bytes())
     context = repo_dir / spec["image"].get("context", "factory")
-    if context.is_dir() and context.resolve() != repo_dir.resolve():
-        for path in sorted(item for item in context.rglob("*") if item.is_file()):
+    if context.is_dir():
+        for path in build_inputs(context, dockerfile.read_text(encoding="utf-8"),
+                                 context.resolve() == repo_dir.resolve()):
             digest.update(path.relative_to(context).as_posix().encode("utf-8"))
             digest.update(path.read_bytes())
     name = re.sub(r"[^a-z0-9]+", "-", repo_dir.resolve().name.lower()).strip("-") or "repo"
     return f"factory-{name}:{digest.hexdigest()[:12]}"
+
+
+def build_inputs(context: Path, dockerfile_text: str, repo_root: bool) -> list[Path]:
+    """List the files whose bytes decide the image.
+
+    Inputs: build folder, Dockerfile text, and whether the folder is the repository root.
+    Outputs: sorted files. A separate build folder counts whole; the repository root
+        counts only what COPY and ADD lines take from it (not --from stages), so an
+        ordinary code change does not rebuild the image but a copied file does.
+    Errors: none; missing sources are skipped.
+    """
+    if not repo_root:
+        return sorted(item for item in context.rglob("*") if item.is_file())
+    found: set[Path] = set()
+    for line in dockerfile_text.splitlines():
+        words = line.split()
+        if len(words) < 3 or words[0].upper() not in ("COPY", "ADD"):
+            continue
+        if any(word.startswith("--from") for word in words[1:]):
+            continue
+        sources = [word for word in words[1:-1] if not word.startswith("--")]
+        for source in sources:
+            for match in context.glob(source.lstrip("/")):
+                if match.is_file():
+                    found.add(match)
+                elif match.is_dir():
+                    found.update(item for item in match.rglob("*") if item.is_file())
+    root = context.resolve()
+    return sorted(path for path in found if path.resolve().is_relative_to(root))
 
 
 def base_images(dockerfile_text: str) -> list[str]:
@@ -412,10 +442,11 @@ class Factory:
             if kind == "code":
                 again = self.run_step(step)
                 attempts += 1
-                if classify(again, step.get("success_text", success_text)) == "pass":
+                again_kind = classify(again, step.get("success_text", success_text))
+                if again_kind == "pass":
                     flaky.append(step["name"])
                     continue
-                result = again
+                result, kind = again, again_kind
             if kind != "pass":
                 digest = digest_output(result.output)
                 return Verdict("red", kind, step["name"], digest,
@@ -566,6 +597,9 @@ def repair_loop(factory: Factory, lanes: list, task: str, max_rounds: int = DEFA
 def read_history(path: Path | None) -> dict[str, int]:
     """Read earlier signature counts from a JSON-lines history file.
 
+    Lines may be check verdicts (signature at the top) or repair outcomes
+    (signature under "verdict").
+
     Inputs: optional path. Outputs: signature -> count. Errors: unreadable lines are skipped.
     """
     counts: dict[str, int] = {}
@@ -573,7 +607,8 @@ def read_history(path: Path | None) -> dict[str, int]:
         return counts
     for line in path.read_text(encoding="utf-8").splitlines():
         try:
-            signature = json.loads(line).get("signature", "")
+            entry = json.loads(line)
+            signature = entry.get("signature") or (entry.get("verdict") or {}).get("signature", "")
         except (json.JSONDecodeError, AttributeError):
             continue
         if signature:

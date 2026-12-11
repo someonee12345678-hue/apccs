@@ -55,13 +55,15 @@ One module, `code/apccs2_factory.py`, that every repository and every bot uses:
   "env": {"GRADLE_USER_HOME": "/cache/gradle"},
   "steps": [
     {"name": "tests", "run": ["python3", "-I", "-B", "-m", "unittest", "discover"], "timeout": 900},
-    {"name": "APK build", "run": ["bash", "factory/build-apk.sh"], "network": true, "success_text": "APK READY"}
+    {"name": "APK build", "run": ["bash", "factory/build-apk.sh"], "env": {"ANDROID_HOME": "/opt/android-sdk"},
+     "network": true, "success_text": "APK READY"}
   ]
 }
 ```
 
 `mounts` lends a host folder read-only (the runner's Android SDK, so the image
-accepts no licence itself). `/cache` survives between runs for downloads.
+accepts no licence itself). The mount's `env` only names the host folder; the
+step's own `env` tells the build where the folder sits inside the container. `/cache` survives between runs for downloads.
 
 ## Why pinned containers (11 Dec 2026)
 

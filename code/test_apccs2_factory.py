@@ -176,6 +176,29 @@ class FactoryBatchFac1Tests(unittest.TestCase):
         verdict = self._factory(runner).check()
         self.assertEqual((verdict.result, verdict.flaky), ("green", ["unit tests"]))
 
+    def test_fac1_18_rerun_keeps_its_own_failure_kind(self) -> None:
+        """Inputs: test fails, then the rerun cannot start. Outputs: environment verdict. Errors: assertions."""
+        runner = FakeRunner({"unittest": [(1, "FAILED (failures=1)"), (127, "bash: python3: command not found")]})
+        verdict = self._factory(runner).check()
+        self.assertEqual((verdict.result, verdict.kind), ("red", "environment"))
+
+    def test_fac1_19_root_context_hashes_copied_files(self) -> None:
+        """Inputs: Dockerfile at the repo root copying app.txt. Outputs: tag follows app.txt only. Errors: assertions."""
+        repo = _repo(self.root, {**_SPEC, "image": {"dockerfile": "factory/Dockerfile.txt", "context": "."}})
+        with contextlib.chdir(repo):
+            Path("factory/Dockerfile.txt").write_text(f"FROM {_PINNED}\nCOPY app.txt /app.txt\n"
+                                                      f"COPY --from={_PINNED} /x /x\n", encoding="utf-8")
+            Path("app.txt").write_text("one", encoding="utf-8")
+            Path("other.py").write_text("print(1)", encoding="utf-8")
+        spec = factory.load_spec(repo)
+        first = factory.image_tag(repo, spec)
+        with contextlib.chdir(repo):
+            Path("other.py").write_text("print(2)", encoding="utf-8")
+        self.assertEqual(first, factory.image_tag(repo, spec))
+        with contextlib.chdir(repo):
+            Path("app.txt").write_text("two", encoding="utf-8")
+        self.assertNotEqual(first, factory.image_tag(repo, spec))
+
     def test_fac1_10_missing_host_folder_is_environment_not_code(self) -> None:
         """Inputs: spec needing ANDROID_HOME that is unset. Outputs: environment. Errors: assertions."""
         spec = {**_SPEC, "mounts": [{"env": "ANDROID_HOME", "target": "/opt/sdk", "steps": ["build"]}]}
@@ -260,9 +283,10 @@ class FactoryBatchFac1Tests(unittest.TestCase):
         """Inputs: history lines and a repo without a spec. Outputs: counts and JSON. Errors: assertions."""
         history = self.root / "history.jsonl"
         with contextlib.chdir(self.root):
-            Path("history.jsonl").write_text('{"signature": "abc"}\nnot json\n{"signature": "abc"}\n{}\n',
+            Path("history.jsonl").write_text('{"signature": "abc"}\nnot json\n{"signature": "abc"}\n{}\n'
+                                             '{"result": "red", "verdict": {"signature": "abc"}}\n',
                                              encoding="utf-8")
-        self.assertEqual(factory.read_history(history), {"abc": 2})
+        self.assertEqual(factory.read_history(history), {"abc": 3})
         self.assertEqual(factory.read_history(self.root / "missing.jsonl"), {})
         empty = self.root / "empty"
         empty.mkdir()
