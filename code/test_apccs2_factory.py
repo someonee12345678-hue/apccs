@@ -224,6 +224,38 @@ class FactoryBatchFac1Tests(unittest.TestCase):
             Path("BLOCKED.md").write_text("# Blocked\nerror: needs the Owner's key\n", encoding="utf-8")
         self.assertEqual(factory.repair_loop(built, ["codex", "exec"], "task")["result"], "blocked")
 
+    def test_fac1_16_down_lane_hands_over_to_the_backup(self) -> None:
+        """Inputs: Codex out of usage, OpenCode lane fixes it. Outputs: green by backup. Errors: assertions."""
+        runner = FakeRunner({"exec --help": [(0, "Commands:\n  resume  Resume a session")],
+                             "codex exec": [(1, "error: usage_limit reached, resets Dec 17")],
+                             "unittest": [(1, "FAILED\nAssertionError: 1 != 2")] * 4 + [(0, "OK")]})
+        built = self._factory(runner)
+        lanes = [["codex", "exec", "--json"], ["opencode", "run", "-m", "nvidia/model"]]
+        outcome = factory.repair_loop(built, lanes, "Build the widget.")
+        self.assertEqual((outcome["result"], outcome["lane"], outcome["rounds"]), ("green", "opencode", 1))
+        self.assertEqual(outcome["lanes_down"], ["codex exec --json"])
+        backup = next(call for call in runner.calls if call[0] == "opencode")
+        self.assertIn("Build the widget.", backup[-1])
+        self.assertTrue(factory.lane_down(factory.StepResult("x", 127, "")))
+        self.assertTrue(factory.lane_down(factory.StepResult("x", 1, "HTTP 429 Too Many Requests")))
+        self.assertFalse(factory.lane_down(factory.StepResult("x", 1, "SyntaxError in widget.py")))
+        self.assertFalse(factory.lane_down(factory.StepResult("x", 0, "quota notes")))
+
+    def test_fac1_17_stuck_lane_hands_over_and_all_lanes_down_stays_red(self) -> None:
+        """Inputs: a lane that changes nothing; every lane down. Outputs: next lane; red. Errors: assertions."""
+        runner = FakeRunner({"unittest": [(1, "FAILED\nAssertionError: same")]})
+        lanes = [["codex", "exec"], ["opencode", "run", "-m", "groq/model"]]
+        outcome = factory.repair_loop(self._factory(runner), lanes, "task", max_rounds=5)
+        self.assertEqual(outcome["result"], "red")
+        self.assertEqual(outcome["lanes_tried"], ["codex exec", "opencode run -m groq/model"])
+        self.assertEqual(sum(1 for call in runner.calls if call[0] in ("codex", "opencode") and "--help" not in call), 2)
+        shutil.rmtree(self.root / "demo-repo")
+        runner = FakeRunner({"unittest": [(1, "FAILED\nAssertionError: same")],
+                             "codex": [(1, "401 Unauthorized")], "opencode": [(127, "")]})
+        outcome = factory.repair_loop(self._factory(runner), lanes, "task")
+        self.assertEqual((outcome["result"], outcome["rounds"]), ("red", 0))
+        self.assertEqual(outcome["lanes_down"], ["codex exec", "opencode run -m groq/model"])
+
     def test_fac1_14_history_counts_and_cli_reports_setup(self) -> None:
         """Inputs: history lines and a repo without a spec. Outputs: counts and JSON. Errors: assertions."""
         history = self.root / "history.jsonl"

@@ -1,7 +1,8 @@
 """Software factory: build and test every job in a pinned container, then repair.
 
 Inputs: a repository checkout with a ``factory.json`` spec, a Docker engine, and
-    optionally a repair command (for example Codex) for code failures.
+    optionally repair lanes in order (for example Codex, then free OpenCode models)
+    for code failures; a lane that is down hands over to the next one.
 Outputs: one JSON result per run (green, red, blocked or escalate) with the
     failing step, the failure kind, a short error digest and a stable signature.
 Errors: a missing or malformed spec, or a missing Docker engine, is reported as a
@@ -449,48 +450,117 @@ def repair_prompt(task: str, verdict: Verdict, resume: bool) -> str:
     return body if resume else f"{task.strip()}\n\n---\n{body}"
 
 
-def repair_loop(factory: Factory, base_command: list[str], task: str, max_rounds: int = DEFAULT_ROUNDS,
-                seen: dict[str, int] | None = None) -> dict:
-    """Check, then send code failures to the repair command until green or stuck.
+LANE_DOWN = re.compile(
+    r"usage.?limit|rate.?limit|quota|limit.reached|too many requests|\b429\b|\b401\b|\b403\b"
+    r"|unauthori[sz]ed|insufficient|out of credits|credit balance|exceeded|model.{0,20}not (found|available)"
+    r"|service unavailable|overloaded",
+    re.IGNORECASE,
+)
 
-    Inputs: a Factory, the repair command prefix (for example the codex exec call),
-        the original task, the round limit, and earlier signature counts.
+
+def lane_down(result: StepResult) -> bool:
+    """Tell whether a repair lane itself is unavailable (not whether its fix was good).
+
+    Inputs: the result of calling a repair lane.
+    Outputs: True for a missing tool (127), a timeout (124) or a failed call whose
+        output names usage, quota, rate, sign-in or capacity trouble; the loop then
+        moves to the next lane instead of stopping (Owner, 11 Dec 2026: "if one thing
+        fails make sure there backup").
+    Errors: none.
+    """
+    if result.code in (124, 127):
+        return True
+    return result.code != 0 and LANE_DOWN.search(result.output) is not None
+
+
+def _lane_resume(factory: Factory, lane: list[str]) -> list[str]:
+    """Inputs: factory and lane command. Outputs: resume prefix or []. Errors: none."""
+    if "exec" not in lane:
+        return []
+    helped = factory.runner([*lane[:lane.index("exec") + 1], "--help"], factory.repo_dir, 60)
+    return resume_command(lane, helped.output) if helped.code == 0 else []
+
+
+def repair_loop(factory: Factory, lanes: list, task: str, max_rounds: int = DEFAULT_ROUNDS,
+                seen: dict[str, int] | None = None) -> dict:
+    """Check, then send code failures to repair lanes, in order, until green or out of lanes.
+
+    Inputs: a Factory; the repair lanes in order of preference, each a command prefix
+        (for example the codex exec call, then an opencode run call per free model;
+        a single command list is one lane); the original task; the round limit per
+        lane; and earlier signature counts.
     Outputs: {"result": green|red|blocked|escalate, "rounds": n, "verdict": {...},
-        "history": [signatures]}.
+        "history": [signatures], "lane": name that made it green, "lanes_down": [...],
+        "lanes_tried": [...]}.
+        A lane that is down (usage, quota, sign-in, missing tool, timeout) or that
+        leaves the same failure twice hands over to the next lane; the loop only
+        stops red when every lane has been tried.
     Errors: none raised.
     """
+    if lanes and isinstance(lanes[0], str):
+        lanes = [lanes]
+    lanes = [list(lane) for lane in lanes if lane]
     seen = dict(seen or {})
     history: list[str] = []
     rounds = 0
-    resume: list[str] = []
-    if "exec" in base_command:
-        help_call = [*base_command[:base_command.index("exec") + 1], "--help"]
-        helped = factory.runner(help_call, factory.repo_dir, 60)
-        resume = resume_command(base_command, helped.output) if helped.code == 0 else []
+    lane = 0
+    lane_rounds = 0
+    lane_start = 0
+    tried: list[str] = []
+    down: list[str] = []
+    resume = _lane_resume(factory, lanes[0]) if lanes else []
     blocker = factory.repo_dir / "BLOCKED.md"
+
+    def outcome(result: str, verdict: Verdict) -> dict:
+        """Build the repair loop's answer for the caller.
+
+        Inputs: result word and the last verdict.
+        Outputs: dict with result, rounds, history, verdict and lane names.
+        Errors: none.
+        """
+        name = lanes[lane][0] if result == "green" and lane < len(lanes) and rounds else ""
+        return {"result": result, "rounds": rounds, "history": history, "verdict": verdict.as_dict(),
+                "lane": name, "lanes_down": down, "lanes_tried": tried}
+
     while True:
         if blocker.is_file():
             note = digest_output(blocker.read_text(encoding="utf-8"))
-            return {"result": "blocked", "rounds": rounds, "history": history,
-                    "verdict": Verdict("red", "blocked", "", note).as_dict()}
+            return outcome("blocked", Verdict("red", "blocked", "", note))
         verdict = factory.check()
         if verdict.result == "green":
-            return {"result": "green", "rounds": rounds, "history": history, "verdict": verdict.as_dict()}
+            return outcome("green", verdict)
+        if verdict.signature not in history:
+            seen[verdict.signature] = seen.get(verdict.signature, 0) + 1
         history.append(verdict.signature)
-        seen[verdict.signature] = seen.get(verdict.signature, 0) + 1
         if seen[verdict.signature] >= ESCALATE_AFTER:
-            return {"result": "escalate", "rounds": rounds, "history": history, "verdict": verdict.as_dict()}
-        repeated = len(history) >= 2 and history[-1] == history[-2]
-        if verdict.kind != "code" or not base_command or rounds >= max_rounds or repeated:
-            return {"result": "red", "rounds": rounds, "history": history, "verdict": verdict.as_dict()}
+            return outcome("escalate", verdict)
+        if verdict.kind != "code" or not lanes:
+            return outcome("red", verdict)
+        mine = history[lane_start:]
+        if (len(mine) >= 2 and mine[-1] == mine[-2]) or lane_rounds >= max_rounds:
+            lane, lane_rounds, lane_start = lane + 1, 0, len(history) - 1
+            resume = _lane_resume(factory, lanes[lane]) if lane < len(lanes) else []
+        if lane >= len(lanes):
+            return outcome("red", verdict)
+        name = " ".join(lanes[lane][:4])
+        if name not in tried:
+            tried.append(name)
         rounds += 1
+        lane_rounds += 1
+        command = lanes[lane]
         if resume:
             answer = factory.runner([*resume, repair_prompt(task, verdict, True)], factory.repo_dir, DEFAULT_TIMEOUT)
-            if answer.code != 0:
+            if answer.code != 0 and not lane_down(answer):
                 resume = []
-                factory.runner([*base_command, repair_prompt(task, verdict, False)], factory.repo_dir, DEFAULT_TIMEOUT)
+                answer = factory.runner([*command, repair_prompt(task, verdict, False)], factory.repo_dir,
+                                        DEFAULT_TIMEOUT)
         else:
-            factory.runner([*base_command, repair_prompt(task, verdict, False)], factory.repo_dir, DEFAULT_TIMEOUT)
+            answer = factory.runner([*command, repair_prompt(task, verdict, False)], factory.repo_dir, DEFAULT_TIMEOUT)
+        if lane_down(answer):
+            down.append(name)
+            rounds -= 1
+            lane, lane_rounds, lane_start = lane + 1, 0, len(history)
+            resume = _lane_resume(factory, lanes[lane]) if lane < len(lanes) else []
 
 
 def read_history(path: Path | None) -> dict[str, int]:
@@ -524,7 +594,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--cache-dir", type=Path,
                         default=Path(os.environ.get("RUNNER_TEMP", Path.home() / ".cache")) / "factory")
     parser.add_argument("--history", type=Path, default=None)
-    parser.add_argument("--repair-cmd", default="")
+    parser.add_argument("--repair-cmd", action="append", default=[],
+                        help="repair lane command; repeat for backup lanes, tried in order")
     parser.add_argument("--task-file", type=Path, default=None)
     parser.add_argument("--max-rounds", type=int, default=DEFAULT_ROUNDS)
     args = parser.parse_args(argv)
@@ -545,7 +616,8 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(verdict))
         return 0 if verdict["result"] == "green" else 1
     task = args.task_file.read_text(encoding="utf-8") if args.task_file else ""
-    outcome = repair_loop(factory, shlex.split(args.repair_cmd), task, args.max_rounds, read_history(args.history))
+    lanes = [shlex.split(command) for command in args.repair_cmd if command.strip()]
+    outcome = repair_loop(factory, lanes, task, args.max_rounds, read_history(args.history))
     print(json.dumps(outcome))
     return 0 if outcome["result"] == "green" else 1
 
