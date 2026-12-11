@@ -409,3 +409,16 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
+
+from collections.abc import Iterable
+from apccs2_context import ContextLedger, Dispatch, Handoff
+
+
+def record_repair_output(context: ContextLedger, task: int|str, lane: str, dispatch: Dispatch, outputs: Iterable[str], tokens: int, baseline: int, handoff: Handoff, folder: str|Path) -> str:
+    """Apply the same builder output and handoff checks to a fresh repair session.
+
+    Inputs: Repair session output, token usage and handoff. Outputs: Recorded context result.
+    Errors: Invalid usage or persistence errors.
+    """
+    return context.finish(str(task), lane, dispatch, outputs, tokens, baseline, handoff, folder)

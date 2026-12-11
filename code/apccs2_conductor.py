@@ -921,3 +921,102 @@ def automerge_tick(*, legacy_gate: bool = False, dry_run: bool = False) -> None:
     else:
         main_ready = main_test_state(github, ConductorGitHub(scheduled=True).api, repo, profile)
     apccs2_automerge_rules.run_builder_merges(github, repo, legacy_gate=legacy_gate, dry_run=dry_run, verified_main=main_ready)
+
+
+class MonitoredConductor(ConductorGitHub):
+    """Conductor adapter for deployments with individual probe and task runners.
+
+    The runner inventory declares available provider and model IDs and maps the
+    existing build worker IDs to their exact health lane. Provider adapters own
+    authentication and enforce fresh sessions and output limits.
+    """
+
+    def __init__(self, monitor, context, probe_inventory, build_lanes, run_probe,
+                 run_task, task_context, accept_split, scheduled=False):
+        super().__init__(scheduled)
+        self.monitor = monitor
+        self.context = context
+        self.probe_inventory = probe_inventory
+        self.build_lanes = build_lanes
+        self.run_probe = run_probe
+        self.run_task = run_task
+        self.task_context = task_context
+        self.accept_split = accept_split
+        self.health = {}
+
+    def refresh_health(self, now: datetime, observed: dict) -> str|None:
+        """Inputs: Current time and lane observations. Outputs: Refreshed health and next canary wake.
+        Errors: Runner or ledger errors.
+        """
+        self.split_tasks = set()
+        active = tuple(self.probe_inventory(observed))
+        self.health = self.monitor.tick(active, now, self.run_probe)
+        return self.monitor.next_wake(active, now)
+
+    def preflight(self, worker: str, issue: dict) -> str|None:
+        """Inputs: Worker and approved issue. Outputs: Prepared dispatch or waiting reason.
+        Errors: Invalid task inputs.
+        """
+        from apccs2_context import NeedsSplit, Split, prepare
+
+        health_lane = self.build_lanes[worker]
+        if self.monitor.status(health_lane)["state"] == "alarm":
+            return f"{health_lane} is in canary cooldown or recertification"
+        task = self.task_context(worker, issue)
+        number = str(issue["number"])
+        if number in self.split_tasks:
+            return "Task split before dispatch"
+        try:
+            decision = prepare(task["work"], task["file_map"], task["rules"],
+                               task["handoff"], task["context_limit"], task.get("max_files", 8))
+        except NeedsSplit as error:
+            self.context.split(number, health_lane, 0)
+            return str(error)
+        if isinstance(decision, Split):
+            self.context.split(number, health_lane, len(decision.parts))
+            # The planner owns the resulting task dependencies and dispatch order.
+            self.accept_split(issue, decision.parts)
+            self.split_tasks.add(number)
+            return "Task split before dispatch"
+        self.prepared = (decision, task)
+        return None
+
+    def dispatch(self, worker: str, issue: dict, claim: dict, publish: Callable[[],None]) -> None:
+        """Inputs: Worker, issue, claim and ledger publisher. Outputs: Reserved fresh session and task submission.
+        Errors: Runner or ledger errors.
+        """
+        decision, task = self.prepared
+        claim["session"] = decision.session
+        publish()
+        self.run_task(worker, issue, decision, task)
+        # The runner returns completion asynchronously through record_builder_output.
+
+    def record_builder_output(self, task: int|str, worker: str, dispatch: Dispatch, outputs: Iterable[str], tokens: int, baseline: int, handoff: Handoff, folder: str|Path) -> str:
+        """Inputs: Builder output and usage for a dispatched session. Outputs: Recorded context result.
+        Errors: Invalid usage or persistence errors.
+        """
+        return self.context.finish(str(task), self.build_lanes[worker], dispatch, outputs,
+                                   tokens, baseline, handoff, folder)
+
+
+_base_tick = tick
+
+
+from collections.abc import Iterable
+from apccs2_context import Dispatch, Handoff
+
+
+def tick(github: ConductorGitHub, ledger: ConductorLedger, milestones: list[dict], now: datetime, profile: str="owner", settings: dict|None=None) -> dict:
+    """Run the Conductor with optional monitored runner adapters.
+
+    Inputs: Conductor client, ledger, milestones, time and profile. Outputs: Current decision and monitored data if available.
+    Errors: Runner or GitHub errors.
+    """
+    if isinstance(github, MonitoredConductor) and not (github.stops() or github.stop_file()):
+        ledger.data["canary_wake"] = github.refresh_health(now, github.lanes(now))
+        ledger.data["health"] = github.health
+        ledger.data["canary_tokens"] = github.monitor.tokens(now)
+        ledger.data["canary_cards"] = github.monitor.cards()[-20:]
+        context = github.context.snapshot()
+        ledger.data["context"] = {key: rows[-40:] for key, rows in context.items()}
+    return _base_tick(github, ledger, milestones, now, profile, settings)
