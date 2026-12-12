@@ -305,5 +305,52 @@ class JobFit(unittest.TestCase):
         self.assertEqual(scan.labels(fake.home[0]), {"codex-ci"})
 
 
+    def test_416_main_reaches_job_fit_tick(self) -> None:
+        """Inputs: Faked scheduled main run. Outputs: Job fit scan called once.
+        Errors: Failed assertions."""
+        client = conductor.ConductorGitHub()
+        client.stops = Mock(return_value=[])
+        client.stop_file = Mock(return_value=False)
+        client.telemetry = Mock(return_value=({}, False))
+        ledger = Mock()
+        ledger.load.return_value = ledger
+        plan = Mock()
+        plan.read_text.return_value = ""
+        with patch("sys.argv", ["apccs2_conductor.py", "--scheduled"]), \
+                patch.object(conductor, "PLAN", plan), \
+                patch.object(conductor, "parse_milestones", return_value=[]), \
+                patch.object(conductor, "ConductorGitHub", return_value=client) as github_class, \
+                patch.object(conductor, "ConductorLedger", return_value=ledger), \
+                patch.object(scan, "scan") as fit_scan, \
+                patch.object(conductor, "_before_fit_tick",
+                             return_value={"paused": True, "message": "Paused"}):
+            self.assertEqual(conductor.main(), 0)
+        github_class.assert_called_once_with(True)
+        fit_scan.assert_called_once()
+        self.assertIs(fit_scan.call_args.args[0], client)
+
+    def test_416_main_stopped_skips_job_fit_scan(self) -> None:
+        """Inputs: Faked stopped scheduled main run. Outputs: No job fit scan.
+        Errors: Failed assertions."""
+        client = conductor.ConductorGitHub()
+        client.stops = Mock(return_value=[{"title": "STOP"}])
+        client.stop_file = Mock(return_value=False)
+        client.telemetry = Mock(return_value=({}, False))
+        ledger = Mock()
+        ledger.load.return_value = ledger
+        plan = Mock()
+        plan.read_text.return_value = ""
+        with patch("sys.argv", ["apccs2_conductor.py", "--scheduled"]), \
+                patch.object(conductor, "PLAN", plan), \
+                patch.object(conductor, "parse_milestones", return_value=[]), \
+                patch.object(conductor, "ConductorGitHub", return_value=client), \
+                patch.object(conductor, "ConductorLedger", return_value=ledger), \
+                patch.object(scan, "scan") as fit_scan, \
+                patch.object(conductor, "_before_fit_tick",
+                             return_value={"paused": True, "message": "Paused"}):
+            self.assertEqual(conductor.main(), 0)
+        fit_scan.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()
