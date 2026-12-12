@@ -1,0 +1,10 @@
+{
+  "enabled": true,
+  "max_lines": 350,
+  "range_lines": 300,
+  "media": [".pdf", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".tiff", ".svg", ".ico", ".avif", ".heic"],
+  "temperature": 0.2,
+  "max_words": 600,
+  "tier": "free",
+  "private_patterns": ["case*", "*_case*", "*-case*", "*legal*", "*private*", "*client*", "*secret*", "*credential*", "*password*", "*token*", "*key*", ".env*", "*.env*", ".ssh", ".aws", ".apccs", ".git", "id_*", "*.pem", "*.crt", "*.p12", "*.pfx", "*.jks", "*.doc*", "*.pdf", "*.rtf", "*affidavit*", "*court*", "*pleading*", "*lawsuit*", "*litigation*"]
+}
