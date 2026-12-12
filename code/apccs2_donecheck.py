@@ -516,3 +516,22 @@ def configured_judge() -> Callable[[dict], dict] | None:
         return json.loads(json.loads(result)["choices"][0]["message"]["content"])
 
     return judge
+
+
+# Muse lane (apccs #417, appended 2026-12-12): muse/<number> and
+# muse/apccs-<number> branches name their source issue, like codex-ci/.
+_before_muse_issue_number = issue_number
+
+
+def issue_number(pull: dict) -> int | None:
+    """Inputs: Pull-request metadata. Outputs: A unique source issue number
+    if identified, including from a muse/ branch.
+    Errors: Malformed PR metadata."""
+    branch = re.fullmatch(r"muse/(?:apccs-)?([1-9][0-9]*)", pull["head"]["ref"])
+    if branch:
+        body = pull.get("body") or ""
+        matches = set(re.findall(
+            r"(?im)^\s*(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|implement(?: apccs)? issue)"
+            r"\s+#([1-9][0-9]*)\b", body))
+        return int(branch[1]) if not matches or matches == {branch[1]} else None
+    return _before_muse_issue_number(pull)

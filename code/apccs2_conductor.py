@@ -1176,3 +1176,311 @@ def tick(github: ConductorGitHub, ledger: ConductorLedger, milestones: list[dict
             fit_scan.publish_gaps(github)
         return outcome
     return _before_fit_tick(github, ledger, milestones, now, profile, settings)
+
+
+# Instant pickup (apccs #417, appended 2026-12-12): event-driven Codex
+# dispatch, stall cards with one notification each, and Muse as an automatic
+# lane when the Codex lane reads out. Existing behaviour above is unchanged;
+# this block wraps it. The workflow triggers are staged in
+# runner/conductor.yml for the Owner/Claude to move into .github/workflows/.
+import time as _time
+
+INSTANT_LABEL_WAIT_SECONDS = 20
+STALL_AFTER = timedelta(minutes=10)
+MUSE_TAKE_AFTER = timedelta(minutes=15)
+RUN_TIMEOUT = timedelta(minutes=60)
+MUSE_HANDOFF_MARKER = "<!-- apccs-conductor-muse-handoff:{number} -->"
+
+
+def eligible_codex_issue(issues: list[dict]) -> dict | None:
+    """Inputs: Open issues. Outputs: Oldest codex-ci issue not yet taken.
+    Errors: Malformed label records raise KeyError."""
+    eligible = [issue for issue in issues
+                if "codex-ci" in tags(issue) and "codex-taken" not in tags(issue)]
+    if not eligible:
+        return None
+    return min(eligible, key=lambda issue: (issue.get("created_at") or "", issue["number"]))
+
+
+def codex_run_busy(runs: list[dict]) -> bool:
+    """Inputs: Workflow runs. Outputs: Whether one is queued or running.
+    Errors: None."""
+    return any(run.get("status") in BUSY for run in runs)
+
+
+def instant_codex_dispatch(github: ConductorGitHub, event_name: str = "",
+                           event_action: str = "", sleep: Callable = _time.sleep) -> int | None:
+    """Inputs: GitHub client, triggering event and a sleep function.
+    Outputs: The issue number dispatched for, or None if no dispatch was due.
+    Errors: GitHub errors propagate."""
+    if event_name == "issues" and event_action == "opened":
+        # GitHub's label index lags behind a just-opened issue.
+        sleep(INSTANT_LABEL_WAIT_SECONDS)
+    issues = issue_rows(github, HOME_REPO,
+                        "state=open&labels=codex-ci&sort=created&direction=asc")
+    target = eligible_codex_issue(issues)
+    if target is None:
+        return None
+    if codex_run_busy(github.runs(WORKFLOWS, "codex-ci.yml")):
+        return None
+    github.api(f"repos/{WORKFLOWS}/actions/workflows/codex-ci.yml/dispatches",
+               method="POST", token=getattr(github, "cross_token", None),
+               data={"ref": "main", "inputs": {"dry_run": "false"}})
+    return target["number"]
+
+
+def muse_trigger(github: ConductorGitHub, issue: dict) -> dict:
+    """Inputs: GitHub client and a task issue.
+    Outputs: The Muse card for the task, with the task text.
+    Errors: GitHub errors propagate. This hook only sets labels: Muse's own
+    check picks the issue up from the muse label."""
+    number = issue["number"]
+    github.api(f"{HOME}/issues/{number}/labels", method="POST",
+               data={"labels": ["muse"]})
+    if "codex-ci" in tags(issue):
+        # One lane at a time: never muse and codex-ci together.
+        github.api(f"{HOME}/issues/{number}/labels/codex-ci", method="DELETE")
+    return {"lane": "muse", "issue": number,
+            "title": f"Muse: #{number} {issue.get('title', '')}"[:240],
+            "body": issue.get("body") or ""}
+
+
+def muse_handoff(github: ConductorGitHub, issue: dict, data: dict) -> dict | None:
+    """Inputs: GitHub client, a task issue and durable ledger/claim data.
+    Outputs: The one Opencode- for-muse issue created, or None if it already
+    exists (recorded in data, or found by its marker after a restart).
+    Errors: GitHub errors propagate."""
+    number = issue["number"]
+    card = muse_trigger(github, issue)
+    github.api(f"{HOME}/issues/{number}/labels", method="POST",
+               data={"labels": ["muse-lane"]})
+    handoffs = data.setdefault("muse_handoffs", {})
+    if str(number) in handoffs:
+        return None
+    marker = MUSE_HANDOFF_MARKER.format(number=number)
+    existing = optional(
+        lambda: issue_rows(github, OPENCODE, "state=open&labels=for-muse",
+                           **github.cross(OPENCODE)), [])
+    for row in existing:
+        if marker in (row.get("body") or ""):
+            handoffs[str(number)] = row["number"]
+            return None
+    ref = f"https://github.com/{HOME_REPO}/issues/{number}"
+    body = (f"{marker}\n\nMuse build job (Codex lane out; routed by the "
+            f"Conductor, apccs #417).\n\n**Job:** apccs #{number}, "
+            f"{issue.get('title', '')}\n**Full text:** {ref} (objective, "
+            f"files, steps and checks are all there; do it exactly as "
+            f"written).\n**Target repository:** {HOME_REPO}\n\n"
+            f"Work on a branch named `muse/apccs-{number}` in apccs and open "
+            f"a draft pull request there. Reply here and on apccs #{number} "
+            f"with the pull request link.\n\n---\n{card['body']}")
+    job = github.api(f"repos/{OPENCODE}/issues", method="POST",
+                     token=getattr(github, "cross_token", None),
+                     data={"title": f"Muse build: apccs #{number}, "
+                                    f"{issue.get('title', '')}"[:240],
+                           "body": body, "labels": ["for-muse"]})
+    handoffs[str(number)] = job["number"]
+    return job
+
+
+def stall_cards(work: list[dict], now: datetime) -> list[dict]:
+    """Inputs: Eligible-work observations and the time. Each observation has
+    lane, since, running and optionally issue, reason, backup and after.
+    Outputs: One Stalled card per lane whose work has waited too long, or
+    whose run is past its timeout.
+    Errors: Observations without a readable start time are skipped."""
+    cards = []
+    for item in work:
+        since = instant(item.get("since"))
+        if since is None or item.get("running"):
+            continue
+        if now - since <= item.get("after", STALL_AFTER):
+            continue
+        reason = item.get("reason") or "eligible work is waiting with nothing running"
+        cards.append({
+            "key": f"{item['lane']}:{item.get('issue', '')}:{reason}",
+            "title": f"Stalled: {item['lane']} — {reason}",
+            "lane": item["lane"], "issue": item.get("issue"),
+            "backup": item.get("backup") or "no backup lane recorded",
+            "since": since.isoformat()})
+    return cards
+
+
+def publish_stall_cards(github: ConductorGitHub, ledger: ConductorLedger,
+                        cards: list[dict], now: datetime) -> list[dict]:
+    """Inputs: GitHub client, ledger, current stall cards and the time.
+    Outputs: The newly alerted cards. Cards sit at the top of the ledger's
+    waiting_cards (Mission Control's Waiting for you source) and on the
+    ledger issue; the Owner is notified once per card through the same
+    owner-mention comment path daily-status uses, never repeatedly.
+    Errors: GitHub errors propagate."""
+    data = ledger.data
+    alerted = data.setdefault("stall_alerts", {})
+    data["waiting_cards"] = cards
+    fresh = [card for card in cards if card["key"] not in alerted]
+    for card in fresh:
+        alerted[card["key"]] = now.isoformat()
+        issue = getattr(ledger, "issue", None)
+        if issue and hasattr(github, "api"):
+            github.api(f"{HOME}/issues/{issue}/comments", method="POST",
+                       data={"body": f"@{OWNER} {card['title']}\n"
+                                     f"Backup lane: {card['backup']}."})
+    return fresh
+
+
+def _stall_work(github: ConductorGitHub, now: datetime) -> list[dict]:
+    """Inputs: GitHub client and the time.
+    Outputs: Eligible-work observations for the codex and muse lanes.
+    Errors: Unavailable sources are skipped, never guessed."""
+    work = []
+    runs = optional(lambda: github.runs(WORKFLOWS, "codex-ci.yml"), [])
+    busy = codex_run_busy(runs)
+    queued = optional(lambda: issue_rows(
+        github, HOME_REPO, "state=open&labels=codex-ci&sort=created&direction=asc"), [])
+    target = eligible_codex_issue(queued)
+    if target is not None:
+        work.append({"lane": "codex", "issue": target["number"],
+                     "since": target.get("created_at"), "running": busy,
+                     "reason": "codex-ci work is waiting with no run started",
+                     "backup": "muse (for-muse handoff) when Codex reads out"})
+    for run in runs:
+        if run.get("status") in BUSY:
+            work.append({"lane": "codex", "issue": run.get("id"),
+                         "since": run.get("run_started_at") or run.get("created_at"),
+                         "running": False, "after": RUN_TIMEOUT,
+                         "reason": "a codex-ci run is stuck past its timeout",
+                         "backup": "muse (for-muse handoff) when Codex reads out"})
+    muse_issues = optional(lambda: issue_rows(
+        github, HOME_REPO, "state=open&labels=muse&sort=created&direction=asc"), [])
+    for issue in muse_issues:
+        if "muse-taken" not in tags(issue):
+            work.append({"lane": "muse", "issue": issue["number"],
+                         "since": issue.get("updated_at") or issue.get("created_at"),
+                         "running": False, "after": MUSE_TAKE_AFTER,
+                         "reason": "Muse has not added muse-taken within 15 minutes",
+                         "backup": "Owner notified; the job waits for Muse or Codex"})
+    return work
+
+
+_before_instant_choose_route = choose_route
+
+
+def choose_route(github: ConductorGitHub, issue: dict, lanes: dict, now: datetime,
+                 profile: str, settings: dict,
+                 excluded: set[str] | tuple = ()) -> tuple[str | None, str | None, str | None]:
+    """Inputs: A task, lane observations, profile and recent failures.
+    Outputs: A lane or waiting reason. When the Codex lane reads out (owner
+    profile), the job routes to Muse instead of opencode, whose workflow is
+    disabled; the opencode worker entry stays in apccs_workers.json as is.
+    Errors: Invalid profiles or unavailable preflight evidence raise."""
+    if profile == "owner" and lanes.get("codex", {}).get("state") == "out" \
+            and "muse" not in excluded:
+        reason = github.preflight("muse", issue)
+        if reason is None:
+            return "muse", None, None
+        return None, reason, None
+    return _before_instant_choose_route(github, issue, lanes, now, profile,
+                                        settings, excluded)
+
+
+def _instant_preflight(previous: Callable) -> Callable:
+    """Inputs: The previous preflight. Outputs: A preflight that lets the
+    muse lane through on the cross-repository token check alone.
+    Errors: GitHub errors propagate."""
+    def preflight(self: ConductorGitHub, worker: str, issue: dict) -> str | None:
+        """Inputs: Worker and task. Outputs: A blocking reason or None.
+        Errors: GitHub errors propagate."""
+        if worker == "muse":
+            return self.destination(OPENCODE)
+        return previous(self, worker, issue)
+    return preflight
+
+
+def _instant_dispatch(previous: Callable) -> Callable:
+    """Inputs: The previous dispatch. Outputs: A dispatch that hands muse
+    work over with muse_handoff and leaves every other lane unchanged.
+    Errors: GitHub errors propagate for reconciliation."""
+    def dispatch(self: ConductorGitHub, worker: str, issue: dict, claim: dict,
+                 publish: Callable[[], None]) -> None:
+        """Inputs: Worker, task, reservation and ledger publisher.
+        Outputs: A Muse handoff, or the previous lane's dispatch.
+        Errors: GitHub errors propagate."""
+        if worker != "muse":
+            return previous(self, worker, issue, claim, publish)
+        job = muse_handoff(self, issue, claim)
+        claim["job"] = job["number"] if job else claim.get(
+            "muse_handoffs", {}).get(str(issue["number"]))
+        publish()
+    return dispatch
+
+
+for _adapter in (ConductorGitHub, MonitoredConductor):
+    _adapter.preflight = _instant_preflight(_adapter.preflight)
+    _adapter.dispatch = _instant_dispatch(_adapter.dispatch)
+
+
+_before_instant_pull_state = ConductorGitHub.pull_state
+
+
+def _instant_pull_state(self: ConductorGitHub, issue: dict) -> str | None:
+    """Inputs: A task issue and its linked pull requests.
+    Outputs: The verified merged or open state, treating muse/ and
+    muse/apccs-<number> branches like codex-ci/ branches.
+    Errors: GitHub errors propagate."""
+    state = _before_instant_pull_state(self, issue)
+    if state is not None:
+        return state
+    number = issue["number"]
+    active = False
+    for event in self.pages(f"{HOME}/issues/{number}/timeline"):
+        pull = (event.get("source") or {}).get("issue") or {}
+        details = pull.get("pull_request") or {}
+        url = details.get("url", "")
+        match = re.fullmatch(
+            rf"https://api\.github\.com/repos/{re.escape(OWNER)}/([\w.-]+)/pulls/(\d+)", url)
+        if not match:
+            continue
+        repo = f"{OWNER}/{match[1]}"
+        if repo not in {HOME_REPO, f"{OWNER}/uclrcde", OPENCODE, WORKFLOWS}:
+            continue
+        result = self.api(url.removeprefix("https://api.github.com/"),
+                          **self.cross(repo))
+        if (result.get("head") or {}).get("ref", "") in {
+                f"muse/{number}", f"muse/apccs-{number}"}:
+            if result.get("merged"):
+                return "merged"
+            active |= result.get("state") == "open"
+    return "open" if active else None
+
+
+ConductorGitHub.pull_state = _instant_pull_state
+_before_instant_tick = tick
+
+
+def tick(github: ConductorGitHub, ledger: ConductorLedger, milestones: list[dict],
+         now: datetime, profile: str = "owner",
+         settings: dict | None = None) -> dict:
+    """Inputs: GitHub state, ledger, ordered milestones, time and profile.
+    Outputs: The Conductor decision, plus instant Codex dispatch for queued
+    codex-ci work the milestone tick did not dispatch, and stall cards.
+    Errors: Invalid inputs and failed ledger writes propagate; unavailable
+    instant/stall sources are recorded as unknown, never guessed."""
+    outcome = _before_instant_tick(github, ledger, milestones, now, profile, settings)
+    if outcome.get("paused") or not hasattr(github, "api") \
+            or not hasattr(github, "runs"):
+        return outcome
+    changed = False
+    if not str(outcome.get("message", "")).endswith("on codex"):
+        dispatched = optional(lambda: instant_codex_dispatch(
+            github, os.environ.get("GITHUB_EVENT_NAME", ""),
+            os.environ.get("GITHUB_EVENT_ACTION", "")), None)
+        if dispatched is not None:
+            outcome["instant_dispatch"] = dispatched
+            changed = True
+    cards = stall_cards(_stall_work(github, now), now)
+    if cards or outcome.get("waiting_cards"):
+        publish_stall_cards(github, ledger, cards, now)
+        changed = True
+    if changed:
+        ledger.publish()
+    return outcome

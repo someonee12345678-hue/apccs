@@ -1,0 +1,71 @@
+# Staged for apccs #417 (instant pickup). Claude/Owner: move this file to
+# .github/workflows/conductor.yml, carrying over the existing env block
+# (GH_TOKEN, APCCS_GITHUB_READ_TOKEN, FIXIT_READ_TOKEN, CONDUCTOR_TOKEN and
+# the APCCS_PROFILE / CONDUCTOR_* vars) exactly as it is today. Muse never
+# edits .github/, and secret expressions are not copied here.
+# Changes from today's workflow: issues/pull_request/workflow_dispatch
+# triggers added (schedule kept as the safety net), and the tick job also
+# runs when a pull request opens or becomes ready, not only when one merges.
+name: Conductor
+on:
+  schedule:
+    - cron: '*/15 * * * *'
+  issues:
+    types: [opened, labeled, reopened]
+  pull_request:
+    types: [opened, ready_for_review, closed]
+  workflow_dispatch:
+  workflow_run:
+    workflows: [APCCS tests]
+    types: [completed]
+
+# One running plus one queued; a newer event replaces the queued run.
+concurrency:
+  group: apccs-conductor
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  pull-requests: read
+  issues: write
+  actions: write
+
+jobs:
+  tick:
+    if: github.event_name != 'pull_request' || github.event.action != 'closed' || github.event.pull_request.merged == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Advance the build queue
+        # env: carry over today's env block unchanged (see header).
+        run: python3 code/apccs2_conductor.py --scheduled
+
+  automerge:
+    name: Evaluate builder PRs and watch main
+    if: github.event_name != 'pull_request' || github.event.pull_request.merged == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: auto-merge-gate
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      pull-requests: write
+      statuses: write
+      checks: read
+      issues: write
+      actions: write
+    steps:
+      - name: Check out trusted code from main
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+      - name: Run the Conductor merge tick
+        # env: carry over today's env block unchanged (see header).
+        run: |
+          python3 -I -c 'import sys; sys.path.append("code"); from apccs2_conductor import automerge_tick; automerge_tick()'
