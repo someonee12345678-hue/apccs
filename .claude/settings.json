@@ -1,0 +1,8 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {"matcher": "Read", "hooks": [{"type": "command", "command": "python3 scripts/claude_shunt_hook.py"}]},
+      {"matcher": "Bash", "hooks": [{"type": "command", "command": "python3 scripts/claude_shunt_hook.py"}]}
+    ]
+  }
+}
