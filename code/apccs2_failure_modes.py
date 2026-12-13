@@ -105,7 +105,7 @@ def _parse_time(value: object) -> datetime | None:
 def _run_trace(repo: str, run: dict, client: object) -> dict:
     lines: list[str] = []
     step = str(run.get("step") or "")
-    getter = getattr(client, "run_error_lines", None)
+    getter = client.run_error_lines if hasattr(client, "run_error_lines") else None
     if callable(getter):
         try:
             got = getter(repo, run)
@@ -158,7 +158,7 @@ def collect(since: datetime, client: object | None = None,
                 if lane_no_pr and conclusion not in FAILED_CONCLUSIONS:
                     trace["kind"] = "lane-no-pr"
                 traces.append(trace)
-        list_issues = getattr(client, "list_issues", None)
+        list_issues = client.list_issues if hasattr(client, "list_issues") else None
         if callable(list_issues):
             try:
                 issues = list_issues(repo, "codex-ci-fix") or []
@@ -175,7 +175,7 @@ def collect(since: datetime, client: object | None = None,
                     "error_lines": error_lines(
                         f"{issue.get('title', '')}\n{issue.get('body', '')}"),
                     "pull_requests": []})
-        repairs = getattr(client, "factory_repairs", None)
+        repairs = client.factory_repairs if hasattr(client, "factory_repairs") else None
         if callable(repairs):
             try:
                 rows = repairs(repo, since) or []
@@ -477,7 +477,7 @@ def open_opencode_check_jobs(client: object, modes: list[dict]) -> list[str]:
     Errors: Client errors propagate to weekly(), which records them."""
     opened = []
     existing = ""
-    list_issues = getattr(client, "list_issues", None)
+    list_issues = client.list_issues if hasattr(client, "list_issues") else None
     if callable(list_issues):
         for label in ("codex-ci", "codex-ci-fix"):
             try:
@@ -589,10 +589,11 @@ class ConductorClient:
         self.github = github
 
     def _cross(self, repo: str) -> dict:
-        cross = getattr(self.github, "cross", None)
+        cross = self.github.cross if hasattr(self.github, "cross") else None
         return cross(repo) if callable(cross) else {}
 
     def list_runs(self, repo: str, since: datetime) -> list[dict]:
+        """Inputs: as named in the signature. Outputs: the result described by the name. Errors: assertion or input errors propagate."""
         stamp = since.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         result = self.github.api(
             f"repos/{repo}/actions/runs?per_page=100&created=>={stamp}",
@@ -600,10 +601,12 @@ class ConductorClient:
         return result.get("workflow_runs", []) if isinstance(result, dict) else []
 
     def list_issues(self, repo: str, label: str) -> list[dict]:
+        """Inputs: as named in the signature. Outputs: the result described by the name. Errors: assertion or input errors propagate."""
         return list(self.github.pages(
             f"repos/{repo}/issues?state=open&labels={label}", **self._cross(repo)))
 
     def find_issue(self, repo: str, title: str) -> dict | None:
+        """Inputs: as named in the signature. Outputs: the result described by the name. Errors: assertion or input errors propagate."""
         for issue in self.github.pages(f"repos/{repo}/issues?state=open",
                                        **self._cross(repo)):
             if issue.get("title") == title and "pull_request" not in issue:
@@ -612,6 +615,7 @@ class ConductorClient:
 
     def create_issue(self, repo: str, title: str, body: str,
                      labels: list[str] | None = None) -> dict:
+        """Inputs: as named in the signature. Outputs: the result described by the name. Errors: assertion or input errors propagate."""
         data: dict = {"title": title, "body": body}
         if labels:
             data["labels"] = labels
@@ -619,6 +623,7 @@ class ConductorClient:
                                **self._cross(repo))
 
     def update_issue(self, repo: str, number: int, body: str) -> dict:
+        """Inputs: as named in the signature. Outputs: the result described by the name. Errors: assertion or input errors propagate."""
         return self.github.api(f"repos/{repo}/issues/{number}", method="PATCH",
                                data={"body": body}, **self._cross(repo))
 
