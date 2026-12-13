@@ -295,5 +295,65 @@ class PreMergeCheckTests(unittest.TestCase):
         self.assertEqual(fm.open_opencode_check_jobs(client, MODES), [])
 
 
+class ReviewFixTests(unittest.TestCase):
+    """Inputs: Fake Conductor GitHub objects. Outputs: Assertions on the #420 review fixes.
+    Errors: A failed assertion exits non-zero."""
+
+    def test_420_compound_rule_matches_across_fields(self) -> None:
+        """Inputs: A guard start failure trace. Outputs: The guard mode. Errors: Assertions."""
+        modes = fm.load_modes()
+        trace = {"repo": "o/apccs", "workflow": "APCCS guard", "conclusion": "startup_failure",
+                 "error_lines": ["APCCS guard"]}
+        self.assertEqual(fm.code(trace, modes), "guard-startup-failure")
+        self.assertIsNone(fm.code({"workflow": "Weekly digest", "conclusion": "success",
+                                   "error_lines": []}, modes))
+
+    def test_420_run_list_reads_every_page(self) -> None:
+        """Inputs: 100 runs then 5. Outputs: All 105 runs. Errors: Assertions."""
+        calls = []
+
+        class Hub:
+            def api(self, path: str, **kwargs: object) -> dict:
+                """Inputs: The fake call. Outputs: Canned GitHub data. Errors: None."""
+                calls.append(path)
+                size = 100 if "page=1&" in path else 5
+                return {"workflow_runs": [{"id": index} for index in range(size)]}
+
+        runs = fm.ConductorClient(Hub()).list_runs("o/apccs", datetime(2026, 12, 7, tzinfo=timezone.utc))
+        self.assertEqual(len(runs), 105)
+        self.assertEqual(len(calls), 2)
+
+    def test_420_conductor_client_reads_the_real_error(self) -> None:
+        """Inputs: A failed gate run and its log. Outputs: The import error and its mode.
+        Errors: Assertions."""
+
+        class Hub:
+            def api(self, path: str, **kwargs: object) -> dict:
+                """Inputs: The fake call. Outputs: Canned GitHub data. Errors: None."""
+                return {"jobs": [{"name": "Auto-merge gate", "conclusion": "failure", "steps": [
+                    {"name": "Evaluate open PRs", "conclusion": "failure"}]}]}
+
+            def gh(self, *args: str, **kwargs: object) -> str:
+                """Inputs: The fake call. Outputs: Canned GitHub data. Errors: None."""
+                return ("Run set -o pipefail\n"
+                        "ModuleNotFoundError: No module named 'apccs2_context'\n"
+                        "Process completed with exit code 1.\n")
+
+        run = {"id": 7, "name": "Auto-merge gate", "conclusion": "failure",
+               "created_at": "2026-12-13T07:31:48Z"}
+        trace = fm._run_trace("o/apccs", run, fm.ConductorClient(Hub()))
+        self.assertEqual(trace["step"], "Evaluate open PRs")
+        self.assertTrue(any("apccs2_context" in line for line in trace["error_lines"]))
+        self.assertEqual(fm.code(trace, fm.load_modes()), "gate-module-not-found")
+
+        class Expired(Hub):
+            def gh(self, *args: str, **kwargs: object) -> str:
+                """Inputs: The fake call. Outputs: Nothing. Errors: Always RuntimeError."""
+                raise RuntimeError("log expired")
+
+        trace = fm._run_trace("o/apccs", run, fm.ConductorClient(Expired()))
+        self.assertEqual(trace["error_lines"], ["Auto-merge gate / Evaluate open PRs: failure"])
+
+
 if __name__ == "__main__":
     unittest.main()

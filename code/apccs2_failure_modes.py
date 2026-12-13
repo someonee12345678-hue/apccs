@@ -724,3 +724,133 @@ def conductor_hook(github: object | None = None,
         return weekly(client=client, now=now)
     except Exception as error:  # weekly() already guards; belt and braces
         return {"status": "error", "error": type(error).__name__}
+
+
+# --- Review fixes (apccs #420 follow-up, appended 2026-12-13) ---------------
+# Appended only, per AGENTS.md rule 4; later definitions replace the earlier
+# ones at call time. 1) A compound rule (workflow name plus conclusion) can
+# match across trace fields. 2) Run lists read every page of the window.
+# 3) The Conductor's client reads the failed jobs' real log lines.
+
+MAX_RUN_PAGES = 10
+
+
+def _trace_line(trace: dict) -> str:
+    """Inputs: One trace. Outputs: Its fields on one line, for compound rules.
+    Errors: None."""
+    return " ".join(part for part in _trace_text(trace).splitlines() if part)
+
+
+def code(trace: dict, modes: list[dict] | None = None) -> str | None:
+    """Inputs: One trace and the mode rules.
+    Outputs: The first mode whose rule matches a line of the trace; if none
+    does, the first mode whose rule matches the trace's fields joined on one
+    line (so "APCCS guard" plus "startup_failure" is recognised).
+    Errors: A bad rule regex raises re.error (load_modes checks first)."""
+    rules = modes if modes is not None else load_modes()
+    text = _trace_text(trace)
+    for mode in rules:
+        if re.search(mode["rule"], text, re.I | re.M):
+            return mode["mode"]
+    joined = _trace_line(trace)
+    for mode in rules:
+        if re.search(mode["rule"], joined, re.I):
+            return mode["mode"]
+    return None
+
+
+def _all_run_pages(fetch, repo: str, since: datetime) -> list[dict]:
+    """Inputs: A fetch(path) callable, repo and window start.
+    Outputs: Every workflow run created in the window, up to MAX_RUN_PAGES pages.
+    Errors: Fetch errors propagate."""
+    stamp = since.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    runs: list[dict] = []
+    for number in range(1, MAX_RUN_PAGES + 1):
+        result = fetch(f"repos/{repo}/actions/runs?per_page=100&page={number}"
+                       f"&created=>={stamp}")
+        batch = result.get("workflow_runs", []) if isinstance(result, dict) else []
+        runs += batch
+        if len(batch) < 100:
+            break
+    return runs
+
+
+def _github_list_runs(self, repo: str, since: datetime) -> list[dict]:
+    """Inputs: Repo and window start. Outputs: All runs in the window.
+    Errors: HTTP errors propagate."""
+    return _all_run_pages(self._api, repo, since)
+
+
+def _conductor_list_runs(self, repo: str, since: datetime) -> list[dict]:
+    """Inputs: Repo and window start. Outputs: All runs in the window, read
+    with the Conductor's cross-repository token. Errors: API errors propagate."""
+    options = self._cross(repo)
+    return _all_run_pages(lambda path: self.github.api(path, **options), repo, since)
+
+
+def _failed_steps(result: object) -> tuple[str, list[str]]:
+    step, lines = "", []
+    for job in (result.get("jobs", []) if isinstance(result, dict) else []):
+        for item in job.get("steps") or []:
+            if item.get("conclusion") in FAILED_CONCLUSIONS:
+                step = step or str(item.get("name") or "")
+                lines.append(f"{job.get('name', '')} / {item.get('name', '')}: "
+                             f"{item.get('conclusion', '')}")
+    return step, lines
+
+
+def _conductor_run_error_lines(self, repo: str, run: dict) -> dict:
+    """Inputs: Repo and failed run. Outputs: The failed step and up to 20
+    redacted error lines from the failed jobs' logs, after the step names.
+    Errors: API errors propagate to collect(), which tolerates them; an
+    unreadable log (expired or no CLI) leaves the step names only."""
+    options = self._cross(repo)
+    result = self.github.api(f"repos/{repo}/actions/runs/{run.get('id')}/jobs?per_page=100",
+                             **options)
+    step, names = _failed_steps(result)
+    log = ""
+    if hasattr(self.github, "gh") and callable(self.github.gh):
+        try:
+            log = self.github.gh("run", "view", str(run.get("id")), "--repo", repo,
+                                 "--log-failed", **options)
+        except Exception:  # expired logs are common; keep the step names
+            log = ""
+    found = [line for line in error_lines(log) if _ERROR_HINT.search(line)] if log else []
+    return {"step": step, "error_lines": ([redact(line) for line in names] + found)[:20]}
+
+
+GitHubClient.list_runs = _github_list_runs
+ConductorClient.list_runs = _conductor_list_runs
+ConductorClient.run_error_lines = _conductor_run_error_lines
+
+
+def _github_job_log(self, repo: str, job_id: object) -> str:
+    """Inputs: Repo and job id. Outputs: The job's plain-text log, or "".
+    Errors: None; an expired or unreadable log returns ""."""
+    request = urllib.request.Request(
+        f"https://api.github.com/repos/{repo}/actions/jobs/{job_id}/logs",
+        headers={"Accept": "application/vnd.github+json",
+                 "Authorization": f"Bearer {self._token}",
+                 "User-Agent": "apccs2-failure-modes"})
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            return response.read(2_000_000).decode("utf-8", "replace")
+    except (urllib.error.URLError, OSError, ValueError):
+        return ""
+
+
+def _github_run_error_lines(self, repo: str, run: dict) -> dict:
+    """Inputs: Repo and failed run. Outputs: The failed step and up to 20
+    redacted lines: step names, then error lines from each failed job's log.
+    Errors: HTTP errors on the job list propagate to collect()."""
+    result = self._api(f"repos/{repo}/actions/runs/{run.get('id')}/jobs?per_page=100")
+    step, names = _failed_steps(result)
+    found: list[str] = []
+    for job in (result.get("jobs", []) if isinstance(result, dict) else []):
+        if job.get("conclusion") in FAILED_CONCLUSIONS:
+            log = _github_job_log(self, repo, job.get("id"))
+            found += [line for line in error_lines(log) if _ERROR_HINT.search(line)] if log else []
+    return {"step": step, "error_lines": ([redact(line) for line in names] + found)[:20]}
+
+
+GitHubClient.run_error_lines = _github_run_error_lines
