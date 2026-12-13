@@ -302,3 +302,55 @@ def publish_gaps(client: object) -> None:
     home, gaps, needs, day = client.fit_pending
     log_gaps(client, home, gaps, day)
     research(client, needs, home, day)
+
+
+# Cost evidence is collected during the existing trusted scan. The original
+# Codex-only fit score must never receive observations from another lane.
+import apccs2_cost as cost
+
+_codex_receipts = receipts
+_update_fit_issue = update
+
+
+def receipts(client: object, issues: list, comments: dict) -> Iterable[dict]:
+    """Inputs: Trusted issues and comments in a job-fit scan.
+    Outputs: Codex scores for the existing preflight, all jobs on the scan client.
+    Errors: Incomplete observations preserve the previous weekly route flags.
+    """
+    context = vars(client).get("cost_context")
+    if context is not None:
+        now, ledger, trusted = context
+        try:
+            jobs = cost.collect_jobs(client, issues, comments, now, trusted)
+            rows = fit.cost_table(jobs, now)
+            client.cost_flags = fit.weekly_cost_review(ledger, rows, now)
+            client.cost_section = fit.render_costs(rows, client.cost_flags)
+            client.job_costs = jobs
+        except (GitHubError, OSError, ValueError, KeyError) as error:
+            print(f"Job costs unavailable ({type(error).__name__}).")
+        else:
+            for row in jobs:
+                if row["lane"] == "codex":
+                    yield dict(row, model="codex-ci")
+            return
+    for row in _codex_receipts(client, issues, comments):
+        yield dict(row, lane="codex", harness="codex", minutes=fit.capability.UNKNOWN,
+                   **fit.capability.parse_usage(row["comment"]))
+
+
+def update(client: object, issues: list, title: str, body: str) -> None:
+    """Inputs: Job-fit issue and scan results. Outputs: Cost tables in existing reports.
+    Errors: A weekly page failure does not interrupt job fit or dispatch.
+    """
+    if title == "Job fit (auto)" and vars(client).get("cost_context"):
+        section = vars(client).get("cost_section")
+        if section:
+            body += "\n\n" + section
+            _, _, trusted = client.cost_context
+            try:
+                cost.update_weekly(client, issues, section, trusted)
+            except (GitHubError, OSError, ValueError) as error:
+                print(f"Weekly cost page unavailable ({type(error).__name__}).")
+        else:
+            body += "\n\n## Job costs\n\nMeasurements unavailable. Previous routing flags retained."
+    _update_fit_issue(client, issues, title, body)

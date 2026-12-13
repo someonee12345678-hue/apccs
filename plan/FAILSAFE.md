@@ -36,3 +36,9 @@ uclrcde, omniguide and corolla-obd went public at 17:54. Before that, Claude che
 | Part | How it fails | What notices | What takes over | What prevents it |
 |---|---|---|---|---|
 | Conductor audit | API, storage or report update fails | The tick records the error type | The next unpaused tick retries. An unavailable trace leaves its CLI command in the report. | Stable event IDs, overlapping reads and a single report edited in place |
+
+## Job costs (#424)
+
+| Part | How it fails | What notices | What takes over | What prevents it |
+|---|---|---|---|---|
+| Job fit cost report | A log expires or GitHub discovery fails | Job fit shows unknown usage or an unavailable report | The next scan retries. Existing flags survive a failed discovery. | Only attributable measurements count. A flag changes order for one kind and leaves the fallback available. |

@@ -182,3 +182,144 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
+
+# Job costs (#424). The runner's input count already includes cached input.
+import re
+
+UNKNOWN = "unknown"
+_COUNT = r"([0-9]+(?:,[0-9]{3})*)"
+_CODEX_USAGE = re.compile(
+    rf"Tokens:\s*{_COUNT}\s+in(?:\s*\({_COUNT}\s+cached\))?,?\s*{_COUNT}\s+out\b", re.I)
+
+
+def _count(value):
+    if type(value) is int and value >= 0:
+        return value
+    if isinstance(value, str) and re.fullmatch(_COUNT, value):
+        return int(value.replace(",", ""))
+    return UNKNOWN
+
+
+def _usage(incoming=None, cached=None, outgoing=None, total=None):
+    incoming, cached, outgoing, total = map(_count, (incoming, cached, outgoing, total))
+    if total == UNKNOWN and UNKNOWN not in (incoming, outgoing):
+        total = incoming + outgoing
+    return dict(tokens_in=incoming, cached_in=cached, tokens_out=outgoing, tokens=total)
+
+
+def _usage_event(event):
+    if event.get("event") == "record":
+        # The budget's daily 'tokens' includes estimates for unmeasured jobs.
+        if event.get("jobs", 1) != 1 or event.get("estimated"):
+            return _usage()
+        return _usage(total=event.get("measured_tokens", event.get("tokens")))
+    data = event.get("usage") or event.get("tokens") or event
+    if not isinstance(data, dict):
+        return _usage()
+    cache = data.get("cache") or data.get("input_tokens_details") or {}
+    cached = data.get("cached_input_tokens", data.get("cached_tokens"))
+    if isinstance(cache, dict):
+        cached = cache.get("read", cache.get("cached_tokens", cached))
+    return _usage(data.get("input_tokens", data.get("input")), cached,
+                  data.get("output_tokens", data.get("output")),
+                  data.get("total_tokens", data.get("total")))
+
+
+def parse_usage(text: str, *, lane: str = "", run_id: str = "") -> dict:
+    """Inputs: Codex comment, runner log or job summary.
+    Outputs: Input, cached input, output and total token measurements.
+    Errors: Non-text raises ValueError. Missing measurements stay unknown.
+    """
+    if not isinstance(text, str):
+        raise ValueError("Expected usage text")
+    steps = []
+    result = _usage()
+    for line in text.splitlines():
+        match = _CODEX_USAGE.search(line)
+        if match:
+            return _usage(*match.groups())
+        simple = re.fullmatch(r"\s*Tokens:\s*" + _COUNT + r"(?:\s+tokens)?\s*", line, re.I)
+        if simple:
+            return _usage(total=simple[1])
+        if "lane_budget.py record" in line:
+            budget_lane = re.search(r"--lane[ =]+([\w-]+)", line)
+            if budget_lane and lane and lane != budget_lane[1]:
+                continue
+            measured = re.search(r"--tokens[ =]+" + _COUNT + r"\b", line)
+            if measured and not re.search(r"--jobs(?:=| )(?!1\b)", line):
+                result = _usage(total=measured[1])
+        if "{" in line:
+            try:
+                event = json.loads(line[line.index("{"):])
+            except ValueError:
+                continue
+            if not isinstance(event, dict):
+                continue
+            part = event.get("part") or event
+            if not isinstance(part, dict):
+                continue
+            if part.get("event") == "record" and (
+                    lane and part.get("lane", lane) != lane
+                    or run_id and part.get("run_id", run_id) != run_id):
+                continue
+            values = _usage_event(part)
+            if values["tokens"] != UNKNOWN:
+                if event.get("type") == "step_finish" or part.get("type") == "step-finish":
+                    steps.append(values)
+                else:
+                    result = values
+        elif re.search(r"\b(?:usage|tokens):", line, re.I):
+            fields = dict(re.findall(
+                r"\b(cached(?:_input)?|input|output|total|in|out)(?:_tokens)?[ :=]+" + _COUNT,
+                line.lower()))
+            if not fields:
+                fields = {name: count for count, name in re.findall(
+                    _COUNT + r"\s+(cached|input|output|total|in|out)\b", line.lower())}
+            parsed = _usage(fields.get("input", fields.get("in")),
+                            fields.get("cached", fields.get("cached_input")),
+                            fields.get("output", fields.get("out")), fields.get("total"))
+            if parsed["tokens"] != UNKNOWN:
+                result = parsed
+    if steps:
+        return {key: sum(row[key] for row in steps)
+                if all(row[key] != UNKNOWN for row in steps) else UNKNOWN for key in result}
+    return result
+
+
+def job_receipt(lane: str, run_id: str, needs: dict, outcome: str, at: str,
+                *, model: str = UNKNOWN, harness: str = UNKNOWN, minutes: object = UNKNOWN,
+                usage: str = "", budget: dict | None = None) -> dict:
+    """Inputs: One attributed job, its terminal result and measured usage.
+    Outputs: One receipt. Budget records only fill a missing total for this job.
+    Errors: Invalid identity, outcome or duration raises ValueError.
+    """
+    if (not isinstance(lane, str) or not lane.strip() or not isinstance(run_id, str)
+            or not run_id.strip() or outcome not in ("OK", "FAILED")):
+        raise ValueError("A completed job needs a lane, ID and outcome")
+    if minutes != UNKNOWN and not _number(minutes):
+        raise ValueError("Invalid job duration")
+    values = parse_usage(usage, lane=lane, run_id=run_id)
+    if (values["tokens"] == UNKNOWN and budget and budget.get("event") == "record"
+            and budget.get("lane") == lane and budget.get("run_id") == run_id):
+        values["tokens"] = _usage_event(budget)["tokens"]
+    return dict(route="codex-ci" if lane == "codex" else lane, lane=lane,
+                run_id=run_id, task_kind=needs["task_kind"], stack=needs["stack"],
+                model=model or UNKNOWN, harness=harness, minutes=minutes, at=at,
+                outcome=outcome, source="codex-ci" if lane == "codex" else "job-fit",
+                **values)
+
+
+SOURCES.add("job-fit")
+_build_measured_profiles = build_profiles
+
+
+def build_profiles(receipts: Iterable[dict], routes: Iterable[dict] = ()) -> list[dict]:
+    """Inputs: Capability or job-fit receipts and optional routes.
+    Outputs: Existing capability scores, omitting unknown measurements.
+    Errors: The original receipt validation applies to all measured values.
+    """
+    normalized = ({key: value for key, value in row.items()
+                   if not (key in METRICS and value == UNKNOWN)}
+                  if isinstance(row, dict) else row for row in receipts)
+    return _build_measured_profiles(normalized, routes)
