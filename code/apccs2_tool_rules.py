@@ -290,24 +290,34 @@ def contents_fetch(token: object=None, opener: object=None) -> object:
     contents API. The token is only sent as the Authorization header
     and is never logged or returned.
     Errors: none; an unreadable file fetches as None (NOT CHECKED)."""
-    open_url = opener or urllib.request.urlopen
-
     def fetch(repo: str, path: str) -> object:
-        """Inputs: as named in the signature. Outputs: the result described by the name. Errors: assertion or input errors propagate."""
-        url = f"https://api.github.com/repos/{repo}/contents/{path}"
-        headers = {"Accept": "application/vnd.github+json",
-                   "User-Agent": "apccs-tool-rules"}
-        if token:
-            headers["Authorization"] = f"Bearer {token}"
-        try:
-            with open_url(urllib.request.Request(url, headers=headers),
-                          timeout=30) as reply:
-                payload = json.loads(reply.read().decode("utf-8"))
-            return base64.b64decode(payload["content"]).decode("utf-8")
-        except (OSError, ValueError, KeyError, urllib.error.URLError):
-            return None
+        """Inputs: repo and path. Outputs: file text or None.
+        Errors: none; unreadable files fetch as None."""
+        return _contents_text(token, opener, repo, path)
 
     return fetch
+
+
+def _contents_text(token: object, opener: object, repo: str, path: str) -> object:
+    """Inputs: optional token/opener, repo and path.
+    Outputs: file text or None through the contents API.
+    Errors: none; unreadable files fetch as None."""
+    url = f"https://api.github.com/repos/{repo}/contents/{path}"
+    headers = {"Accept": "application/vnd.github+json",
+               "User-Agent": "apccs-tool-rules"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    request = urllib.request.Request(url, headers=headers)
+    try:
+        if opener is not None:
+            reply = opener(request, timeout=30)
+        else:
+            reply = urllib.request.urlopen(request, timeout=30)
+        with reply:
+            payload = json.loads(reply.read().decode("utf-8"))
+        return base64.b64decode(payload["content"]).decode("utf-8")
+    except (OSError, ValueError, KeyError, urllib.error.URLError):
+        return None
 
 
 def _compare(rules, lane, live, source, rows, default_allow=()):
@@ -339,6 +349,15 @@ def _compare(rules, lane, live, source, rows, default_allow=()):
                          f"({source})")})
 
 
+def _fetch_text(fetch: object, token: object, repo: str, path: str) -> object:
+    """Inputs: optional fetch callable, token, repo and path.
+    Outputs: file text or None, via fetch or the contents API.
+    Errors: unreadable files fetch as None."""
+    if fetch is not None:
+        return fetch(repo, path)
+    return _contents_text(token, None, repo, path)
+
+
 def drift(rules: dict=None, fetch: object=None, token: object=None) -> object:
     """Inputs: optional rules, a fetch(repo, path) callable (default:
     the contents API with the Conductor's read token) and that token.
@@ -350,11 +369,10 @@ def drift(rules: dict=None, fetch: object=None, token: object=None) -> object:
     errors = validate(rules)
     if errors:
         raise ToolRulesError(errors)
-    fetch = fetch or contents_fetch(token)
     rows = []
 
     repo, path = LIVE_SOURCES["opencode"]
-    text = fetch(repo, path)
+    text = _fetch_text(fetch, token, repo, path)
     if text is None:
         rows.append({"kind": "not_checked", "lane": "opencode-*",
                      "source": f"{repo} {path}",
@@ -374,7 +392,7 @@ def drift(rules: dict=None, fetch: object=None, token: object=None) -> object:
                                         "webfetch", "websearch", "task"))
 
     repo, path = LIVE_SOURCES["codex"]
-    text = fetch(repo, path)
+    text = _fetch_text(fetch, token, repo, path)
     if text is None:
         rows.append({"kind": "not_checked", "lane": "codex",
                      "source": f"{repo} {path}",
@@ -383,7 +401,7 @@ def drift(rules: dict=None, fetch: object=None, token: object=None) -> object:
         _compare(rules, "codex", parse_codex(text), f"{repo} {path}", rows)
 
     repo, path = LIVE_SOURCES["phone"]
-    text = fetch(repo, path)
+    text = _fetch_text(fetch, token, repo, path)
     if text is None:
         rows.append({"kind": "not_checked", "lane": "phone",
                      "source": f"{repo} {path}",
