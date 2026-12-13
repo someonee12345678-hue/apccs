@@ -1178,6 +1178,32 @@ def tick(github: ConductorGitHub, ledger: ConductorLedger, milestones: list[dict
     return _before_fit_tick(github, ledger, milestones, now, profile, settings)
 
 
+
+# Weekly failure modes (apccs #420, appended 2026-12-12): once a week on
+# Monday after 06:00 America/Vancouver, guarded by the marker in the page,
+# code the week's failed runs into named modes and publish the counts page.
+# Failures here never crash the Conductor tick.
+_before_failure_modes_tick = tick
+
+
+def tick(github: ConductorGitHub, ledger: ConductorLedger, milestones: list[dict],
+         now: datetime, profile: str = "owner",
+         settings: dict | None = None) -> dict:
+    """Inputs: GitHub state, ledger, ordered milestones, time and profile.
+    Outputs: The wrapped Conductor decision; on the weekly due tick the
+    failure-modes page is also refreshed.
+    Errors: Wrapped tick errors propagate; failure-modes errors are caught
+    inside apccs2_failure_modes.conductor_hook and never crash the tick."""
+    outcome = _before_failure_modes_tick(github, ledger, milestones, now,
+                                         profile, settings)
+    try:
+        import apccs2_failure_modes as _failure_modes
+        _failure_modes.conductor_hook(github, now)
+    except Exception:
+        pass
+    return outcome
+
+
 # Instant pickup (apccs #417, appended 2026-12-12): event-driven Codex
 # dispatch, stall cards with one notification each, and Muse as an automatic
 # lane when the Codex lane reads out. Existing behaviour above is unchanged;
@@ -1491,169 +1517,3 @@ def tick(github: ConductorGitHub, ledger: ConductorLedger, milestones: list[dict
     return outcome
 
 
-# --- Tool permissions daily drift check (apccs #422, appended block) ---
-# Once a day the Conductor tick runs apccs2_tool_rules.drift(): each
-# lane's live config (Opencode- opencode.json, Workflows codex-ci.yml,
-# the phone bot-access.json when readable) is read through the contents
-# API with the read token this client already has, and every tool whose
-# live setting is looser than factory/tool_rules.json becomes one row in
-# the "Failure log (auto)" issue (#398), or one Conductor ledger line
-# when that issue is not there. The import is lazy and every failure is
-# recorded as NOT CHECKED, so this hook can never crash the tick (for
-# example when a sparse checkout does not carry the new files yet).
-import base64 as _tool_rules_b64
-
-_before_tool_rules_tick = tick
-
-
-def _tool_rules_fetch(github: ConductorGitHub) -> Callable:
-    """Inputs: the Conductor GitHub client. Outputs: fetch(repo, path)
-    returning file text or None, through the contents API with this
-    client's existing read/cross token. Errors: none; unreadable files
-    fetch as None and drift() records them NOT CHECKED."""
-    def fetch(repo: str, path: str) -> str | None:
-        """Inputs: as named in the signature. Outputs: the result described by the name. Errors: assertion or input errors propagate."""
-        try:
-            options = github.cross(repo) if hasattr(github, "cross") else {}
-            payload = github.api(f"repos/{repo}/contents/{path}", **options)
-            return _tool_rules_b64.b64decode(
-                payload["content"]).decode("utf-8")
-        except Exception:
-            return None
-    return fetch
-
-
-def _tool_rules_publish(github: ConductorGitHub, ledger: ConductorLedger,
-                        rows: list[dict], day: str) -> list[str]:
-    """Inputs: client, ledger, drift rows, the UTC day. Outputs: the
-    lines published. Each looser live setting is one row in the
-    "Failure log (auto)" issue naming lane, tool, live value and rule
-    value; without that issue it is one Conductor ledger line. A row
-    already reported today is never repeated.
-    Errors: none; a failed comment falls back to the ledger line."""
-    state = ledger.data.get("tool_rules")
-    if not isinstance(state, dict):
-        state = {}
-        ledger.data["tool_rules"] = state
-    reported = state.get("reported")
-    if not isinstance(reported, dict):
-        reported = {}
-        state["reported"] = reported
-    fresh = [row for row in rows
-             if reported.get(f"{row['lane']}:{row['tool']}") != day]
-    if not fresh:
-        return []
-    failure_log = None
-    try:
-        for row in issue_rows(github, HOME_REPO, "state=open"):
-            if str(row.get("title", "")).startswith("Failure log (auto)"):
-                failure_log = row["number"]
-                break
-    except Exception:
-        failure_log = None
-    lines = []
-    for row in fresh:
-        line = row["line"]
-        published = False
-        if failure_log is not None:
-            try:
-                github.api(f"{HOME}/issues/{failure_log}/comments",
-                           method="POST", data={"body": line})
-                published = True
-            except Exception:
-                published = False
-        if not published:
-            state.setdefault("lines", []).append(line)
-        reported[f"{row['lane']}:{row['tool']}"] = day
-        lines.append(line)
-    return lines
-
-
-def tool_rules_daily_pass(github: ConductorGitHub,
-                          ledger: ConductorLedger,
-                          now: datetime) -> dict:
-    """Inputs: the Conductor GitHub client, ledger and time.
-    Outputs: the drift pass record, or a NOT CHECKED record.
-    Errors: none; failures are recorded, never raised into the tick."""
-    try:
-        import apccs2_tool_rules as tool_rules
-    except Exception as error:
-        return {"not_checked": [
-            f"NOT CHECKED: tool rules module import "
-            f"({type(error).__name__})"]}
-    try:
-        rows = tool_rules.drift(fetch=_tool_rules_fetch(github))
-        day = now.astimezone(timezone.utc).date().isoformat()
-        drift_rows = [row for row in rows if row["kind"] == "drift"]
-        lines = _tool_rules_publish(github, ledger, drift_rows, day)
-        state = ledger.data.get("tool_rules")
-        if not isinstance(state, dict):
-            state = {}
-            ledger.data["tool_rules"] = state
-        state["last_not_checked"] = [row["line"] for row in rows
-                                     if row["kind"] == "not_checked"]
-        return {"drift": len(drift_rows), "published": lines,
-                "not_checked": state["last_not_checked"]}
-    except Exception as error:
-        return {"not_checked": [
-            f"NOT CHECKED: tool rules drift pass "
-            f"({type(error).__name__})"]}
-
-
-def tick(github: ConductorGitHub, ledger: ConductorLedger,
-         milestones: list[dict], now: datetime,
-         profile: str = "owner",
-         settings: dict | None = None) -> dict:
-    """Inputs: GitHub state, ledger, ordered milestones, time and
-    profile. Outputs: the previous tick outcome, plus the once-a-day
-    tool-rules drift record under "tool_rules" on the first tick of
-    each UTC day. Errors: invalid inputs and failed ledger writes
-    propagate from the previous tick; the drift pass itself never
-    raises."""
-    outcome = _before_tool_rules_tick(github, ledger, milestones, now,
-                                      profile, settings)
-    if outcome.get("paused"):
-        return outcome
-    # Only a real Conductor client and ledger run the pass: test
-    # fixtures (no api callable, or a Mock ledger) must see the tick
-    # exactly as before, with no extra ledger publish or mutation.
-    if not (hasattr(github, "api") and callable(github.api)):
-        return outcome
-    if not (hasattr(ledger, "data") and isinstance(ledger.data, dict)):
-        return outcome
-    day = now.astimezone(timezone.utc).date().isoformat()
-    state = ledger.data.get("tool_rules")
-    if not isinstance(state, dict):
-        state = {}
-        ledger.data["tool_rules"] = state
-    if state.get("last_day") == day:
-        return outcome
-    state["last_day"] = day
-    outcome["tool_rules"] = tool_rules_daily_pass(github, ledger, now)
-    ledger.publish()
-    return outcome
-
-
-# Weekly failure modes (apccs #420, appended 2026-12-12): once a week on
-# Monday after 06:00 America/Vancouver, guarded by the marker in the page,
-# code the week's failed runs into named modes and publish the counts page.
-# Failures here never crash the Conductor tick.
-_before_failure_modes_tick = tick
-
-
-def tick(github: ConductorGitHub, ledger: ConductorLedger, milestones: list[dict],
-         now: datetime, profile: str = "owner",
-         settings: dict | None = None) -> dict:
-    """Inputs: GitHub state, ledger, ordered milestones, time and profile.
-    Outputs: The wrapped Conductor decision; on the weekly due tick the
-    failure-modes page is also refreshed.
-    Errors: Wrapped tick errors propagate; failure-modes errors are caught
-    inside apccs2_failure_modes.conductor_hook and never crash the tick."""
-    outcome = _before_failure_modes_tick(github, ledger, milestones, now,
-                                         profile, settings)
-    try:
-        import apccs2_failure_modes as _failure_modes
-        _failure_modes.conductor_hook(github, now)
-    except Exception:
-        pass
-    return outcome
