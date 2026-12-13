@@ -1489,3 +1489,28 @@ def tick(github: ConductorGitHub, ledger: ConductorLedger, milestones: list[dict
     if changed:
         ledger.publish()
     return outcome
+
+
+# Weekly failure modes (apccs #420, appended 2026-12-12): once a week on
+# Monday after 06:00 America/Vancouver, guarded by the marker in the page,
+# code the week's failed runs into named modes and publish the counts page.
+# Failures here never crash the Conductor tick.
+_before_failure_modes_tick = tick
+
+
+def tick(github: ConductorGitHub, ledger: ConductorLedger, milestones: list[dict],
+         now: datetime, profile: str = "owner",
+         settings: dict | None = None) -> dict:
+    """Inputs: GitHub state, ledger, ordered milestones, time and profile.
+    Outputs: The wrapped Conductor decision; on the weekly due tick the
+    failure-modes page is also refreshed.
+    Errors: Wrapped tick errors propagate; failure-modes errors are caught
+    inside apccs2_failure_modes.conductor_hook and never crash the tick."""
+    outcome = _before_failure_modes_tick(github, ledger, milestones, now,
+                                         profile, settings)
+    try:
+        import apccs2_failure_modes as _failure_modes
+        _failure_modes.conductor_hook(github, now)
+    except Exception:
+        pass
+    return outcome
