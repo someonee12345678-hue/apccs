@@ -1762,8 +1762,10 @@ def tick(github: ConductorGitHub, ledger: ConductorLedger, milestones: list[dict
     if profile != "owner" or not isinstance(github, _fit_client) \
             or not isinstance(ledger, ConductorLedger):
         return outcome
-    if os.environ.get("GITHUB_ACTIONS") != "true" \
-            and not os.environ.get("APCCS_AUDIT_FILE"):
+    # An explicit file opts in locally. The live workflow passes --scheduled
+    # with a runner temp directory but does not set APCCS_AUDIT_FILE.
+    if not os.environ.get("APCCS_AUDIT_FILE") and not (
+            github.scheduled and os.environ.get("GITHUB_ACTIONS") == "true"):
         return outcome
     hour = now.astimezone(timezone.utc).strftime("%Y-%m-%dT%H")
     if ledger.data.get("audit_hour") == hour:
