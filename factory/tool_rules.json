@@ -1,0 +1,636 @@
+{
+  "version": 1,
+  "about": "Tool permissions per bot lane (apccs #422): allow, ask or block per tool, with a one-line reason. Starts from what the lanes do today, so nothing changes behaviour on day one. Wiring the rendered config into each lane is separate work (apccs #425, #429).",
+  "tiers": [
+    "allow",
+    "ask",
+    "block"
+  ],
+  "ask_rule": "An unattended bot has no one to ask: an ask tool becomes one Owner card on the control panel Approvals tab with the job link, the bot carries on with the rest of the job, and an unanswered ask counts as block for that run and the job moves to the next allowed lane. Never wait forever, never loop.",
+  "lanes": {
+    "codex": {
+      "read": {
+        "tier": "allow",
+        "reason": "Codex CI reads the checkout it was given."
+      },
+      "edit": {
+        "tier": "allow",
+        "reason": "Workspace-write sandbox in codex-ci.yml today."
+      },
+      "write": {
+        "tier": "allow",
+        "reason": "Workspace-write sandbox in codex-ci.yml today."
+      },
+      "bash": {
+        "tier": "allow",
+        "reason": "Runs tests in the sandbox; --ask-for-approval never today."
+      },
+      "webfetch": {
+        "tier": "block",
+        "reason": "The CI sandbox has no network route for the model."
+      },
+      "websearch": {
+        "tier": "block",
+        "reason": "The CI sandbox has no network route for the model."
+      },
+      "task": {
+        "tier": "allow",
+        "reason": "Sub-agents run inside the same sandbox (apccs #429 flags)."
+      },
+      "mcp:*": {
+        "tier": "ask",
+        "reason": "A new MCP server is a new capability; Owner card first."
+      },
+      "skill:*": {
+        "tier": "ask",
+        "reason": "A new skill is new instructions; Owner card first."
+      },
+      "git_push": {
+        "tier": "ask",
+        "reason": "The workflow pushes the branch after Codex finishes, not the model."
+      },
+      "gh_write": {
+        "tier": "ask",
+        "reason": "Labels and comments go through the workflow, not the model."
+      },
+      "secrets": {
+        "tier": "block",
+        "reason": "AGENTS.md: no keys, tokens or passwords, ever."
+      },
+      "edit_github": {
+        "tier": "block",
+        "reason": "AGENTS.md rule 1: .github/ changes only on the Owner's tapped PR."
+      },
+      "edit_tools": {
+        "tier": "block",
+        "reason": "AGENTS.md rule 1: tools/ changes only on the Owner's tapped PR."
+      },
+      "push_main": {
+        "tier": "block",
+        "reason": "No bot pushes to main; the Owner merges."
+      },
+      "external_directory": {
+        "tier": "block",
+        "reason": "Outside /tmp is blocked; /tmp itself stays allowed (opencode.json today)."
+      },
+      "doom_loop": {
+        "tier": "block",
+        "reason": "Repeated identical calls are a stuck bot, not progress (opencode.json today)."
+      }
+    },
+    "opencode-nvidia": {
+      "read": {
+        "tier": "allow",
+        "reason": "opencode.json sets no read limit today (default allow)."
+      },
+      "edit": {
+        "tier": "allow",
+        "reason": "opencode.json sets no edit limit today (default allow)."
+      },
+      "write": {
+        "tier": "allow",
+        "reason": "opencode.json sets no write limit today (default allow)."
+      },
+      "bash": {
+        "tier": "allow",
+        "reason": "opencode.json sets no bash limit today (default allow)."
+      },
+      "webfetch": {
+        "tier": "allow",
+        "reason": "opencode.json sets no webfetch limit today (default allow)."
+      },
+      "websearch": {
+        "tier": "allow",
+        "reason": "opencode.json sets no websearch limit today (default allow)."
+      },
+      "task": {
+        "tier": "allow",
+        "reason": "opencode.json sets no task limit today (default allow)."
+      },
+      "mcp:*": {
+        "tier": "ask",
+        "reason": "A new MCP server is a new capability; Owner card first."
+      },
+      "skill:*": {
+        "tier": "block",
+        "reason": "opencode.json skill block denies every skill by default today."
+      },
+      "skill:writing-plans": {
+        "tier": "allow",
+        "reason": "Named in the opencode.json skill block today."
+      },
+      "skill:executing-plans": {
+        "tier": "allow",
+        "reason": "Named in the opencode.json skill block today."
+      },
+      "skill:test-driven-development": {
+        "tier": "allow",
+        "reason": "Named in the opencode.json skill block today."
+      },
+      "skill:verification-before-completion": {
+        "tier": "allow",
+        "reason": "Named in the opencode.json skill block today."
+      },
+      "git_push": {
+        "tier": "ask",
+        "reason": "Pushing is a write to GitHub; Owner card first."
+      },
+      "gh_write": {
+        "tier": "ask",
+        "reason": "Labels, comments and PRs are writes; Owner card first."
+      },
+      "secrets": {
+        "tier": "block",
+        "reason": "AGENTS.md: no keys, tokens or passwords, ever."
+      },
+      "edit_github": {
+        "tier": "block",
+        "reason": "AGENTS.md rule 1: .github/ changes only on the Owner's tapped PR."
+      },
+      "edit_tools": {
+        "tier": "block",
+        "reason": "AGENTS.md rule 1: tools/ changes only on the Owner's tapped PR."
+      },
+      "push_main": {
+        "tier": "block",
+        "reason": "No bot pushes to main; the Owner merges."
+      },
+      "external_directory": {
+        "tier": "block",
+        "reason": "Outside /tmp is blocked; /tmp itself stays allowed (opencode.json today)."
+      },
+      "doom_loop": {
+        "tier": "block",
+        "reason": "Repeated identical calls are a stuck bot, not progress (opencode.json today)."
+      }
+    },
+    "opencode-groq": {
+      "read": {
+        "tier": "allow",
+        "reason": "opencode.json sets no read limit today (default allow)."
+      },
+      "edit": {
+        "tier": "allow",
+        "reason": "opencode.json sets no edit limit today (default allow)."
+      },
+      "write": {
+        "tier": "allow",
+        "reason": "opencode.json sets no write limit today (default allow)."
+      },
+      "bash": {
+        "tier": "allow",
+        "reason": "opencode.json sets no bash limit today (default allow)."
+      },
+      "webfetch": {
+        "tier": "allow",
+        "reason": "opencode.json sets no webfetch limit today (default allow)."
+      },
+      "websearch": {
+        "tier": "allow",
+        "reason": "opencode.json sets no websearch limit today (default allow)."
+      },
+      "task": {
+        "tier": "allow",
+        "reason": "opencode.json sets no task limit today (default allow)."
+      },
+      "mcp:*": {
+        "tier": "ask",
+        "reason": "A new MCP server is a new capability; Owner card first."
+      },
+      "skill:*": {
+        "tier": "block",
+        "reason": "opencode.json skill block denies every skill by default today."
+      },
+      "skill:writing-plans": {
+        "tier": "allow",
+        "reason": "Named in the opencode.json skill block today."
+      },
+      "skill:executing-plans": {
+        "tier": "allow",
+        "reason": "Named in the opencode.json skill block today."
+      },
+      "skill:test-driven-development": {
+        "tier": "allow",
+        "reason": "Named in the opencode.json skill block today."
+      },
+      "skill:verification-before-completion": {
+        "tier": "allow",
+        "reason": "Named in the opencode.json skill block today."
+      },
+      "git_push": {
+        "tier": "ask",
+        "reason": "Pushing is a write to GitHub; Owner card first."
+      },
+      "gh_write": {
+        "tier": "ask",
+        "reason": "Labels, comments and PRs are writes; Owner card first."
+      },
+      "secrets": {
+        "tier": "block",
+        "reason": "AGENTS.md: no keys, tokens or passwords, ever."
+      },
+      "edit_github": {
+        "tier": "block",
+        "reason": "AGENTS.md rule 1: .github/ changes only on the Owner's tapped PR."
+      },
+      "edit_tools": {
+        "tier": "block",
+        "reason": "AGENTS.md rule 1: tools/ changes only on the Owner's tapped PR."
+      },
+      "push_main": {
+        "tier": "block",
+        "reason": "No bot pushes to main; the Owner merges."
+      },
+      "external_directory": {
+        "tier": "block",
+        "reason": "Outside /tmp is blocked; /tmp itself stays allowed (opencode.json today)."
+      },
+      "doom_loop": {
+        "tier": "block",
+        "reason": "Repeated identical calls are a stuck bot, not progress (opencode.json today)."
+      }
+    },
+    "opencode-gemini": {
+      "read": {
+        "tier": "allow",
+        "reason": "opencode.json sets no read limit today (default allow)."
+      },
+      "edit": {
+        "tier": "allow",
+        "reason": "opencode.json sets no edit limit today (default allow)."
+      },
+      "write": {
+        "tier": "allow",
+        "reason": "opencode.json sets no write limit today (default allow)."
+      },
+      "bash": {
+        "tier": "allow",
+        "reason": "opencode.json sets no bash limit today (default allow)."
+      },
+      "webfetch": {
+        "tier": "allow",
+        "reason": "opencode.json sets no webfetch limit today (default allow)."
+      },
+      "websearch": {
+        "tier": "allow",
+        "reason": "opencode.json sets no websearch limit today (default allow)."
+      },
+      "task": {
+        "tier": "allow",
+        "reason": "opencode.json sets no task limit today (default allow)."
+      },
+      "mcp:*": {
+        "tier": "ask",
+        "reason": "A new MCP server is a new capability; Owner card first."
+      },
+      "skill:*": {
+        "tier": "block",
+        "reason": "opencode.json skill block denies every skill by default today."
+      },
+      "skill:writing-plans": {
+        "tier": "allow",
+        "reason": "Named in the opencode.json skill block today."
+      },
+      "skill:executing-plans": {
+        "tier": "allow",
+        "reason": "Named in the opencode.json skill block today."
+      },
+      "skill:test-driven-development": {
+        "tier": "allow",
+        "reason": "Named in the opencode.json skill block today."
+      },
+      "skill:verification-before-completion": {
+        "tier": "allow",
+        "reason": "Named in the opencode.json skill block today."
+      },
+      "git_push": {
+        "tier": "ask",
+        "reason": "Pushing is a write to GitHub; Owner card first."
+      },
+      "gh_write": {
+        "tier": "ask",
+        "reason": "Labels, comments and PRs are writes; Owner card first."
+      },
+      "secrets": {
+        "tier": "block",
+        "reason": "AGENTS.md: no keys, tokens or passwords, ever."
+      },
+      "edit_github": {
+        "tier": "block",
+        "reason": "AGENTS.md rule 1: .github/ changes only on the Owner's tapped PR."
+      },
+      "edit_tools": {
+        "tier": "block",
+        "reason": "AGENTS.md rule 1: tools/ changes only on the Owner's tapped PR."
+      },
+      "push_main": {
+        "tier": "block",
+        "reason": "No bot pushes to main; the Owner merges."
+      },
+      "external_directory": {
+        "tier": "block",
+        "reason": "Outside /tmp is blocked; /tmp itself stays allowed (opencode.json today)."
+      },
+      "doom_loop": {
+        "tier": "block",
+        "reason": "Repeated identical calls are a stuck bot, not progress (opencode.json today)."
+      }
+    },
+    "opencode-zen": {
+      "read": {
+        "tier": "allow",
+        "reason": "opencode.json sets no read limit today (default allow)."
+      },
+      "edit": {
+        "tier": "allow",
+        "reason": "opencode.json sets no edit limit today (default allow)."
+      },
+      "write": {
+        "tier": "allow",
+        "reason": "opencode.json sets no write limit today (default allow)."
+      },
+      "bash": {
+        "tier": "allow",
+        "reason": "opencode.json sets no bash limit today (default allow)."
+      },
+      "webfetch": {
+        "tier": "allow",
+        "reason": "opencode.json sets no webfetch limit today (default allow)."
+      },
+      "websearch": {
+        "tier": "allow",
+        "reason": "opencode.json sets no websearch limit today (default allow)."
+      },
+      "task": {
+        "tier": "allow",
+        "reason": "opencode.json sets no task limit today (default allow)."
+      },
+      "mcp:*": {
+        "tier": "ask",
+        "reason": "A new MCP server is a new capability; Owner card first."
+      },
+      "skill:*": {
+        "tier": "block",
+        "reason": "opencode.json skill block denies every skill by default today."
+      },
+      "skill:writing-plans": {
+        "tier": "allow",
+        "reason": "Named in the opencode.json skill block today."
+      },
+      "skill:executing-plans": {
+        "tier": "allow",
+        "reason": "Named in the opencode.json skill block today."
+      },
+      "skill:test-driven-development": {
+        "tier": "allow",
+        "reason": "Named in the opencode.json skill block today."
+      },
+      "skill:verification-before-completion": {
+        "tier": "allow",
+        "reason": "Named in the opencode.json skill block today."
+      },
+      "git_push": {
+        "tier": "ask",
+        "reason": "Pushing is a write to GitHub; Owner card first."
+      },
+      "gh_write": {
+        "tier": "ask",
+        "reason": "Labels, comments and PRs are writes; Owner card first."
+      },
+      "secrets": {
+        "tier": "block",
+        "reason": "AGENTS.md: no keys, tokens or passwords, ever."
+      },
+      "edit_github": {
+        "tier": "block",
+        "reason": "AGENTS.md rule 1: .github/ changes only on the Owner's tapped PR."
+      },
+      "edit_tools": {
+        "tier": "block",
+        "reason": "AGENTS.md rule 1: tools/ changes only on the Owner's tapped PR."
+      },
+      "push_main": {
+        "tier": "block",
+        "reason": "No bot pushes to main; the Owner merges."
+      },
+      "external_directory": {
+        "tier": "block",
+        "reason": "Outside /tmp is blocked; /tmp itself stays allowed (opencode.json today)."
+      },
+      "doom_loop": {
+        "tier": "block",
+        "reason": "Repeated identical calls are a stuck bot, not progress (opencode.json today)."
+      }
+    },
+    "phone": {
+      "read": {
+        "tier": "allow",
+        "reason": "The phone runner reads its job issues and checkouts."
+      },
+      "edit": {
+        "tier": "ask",
+        "reason": "Edits on the Owner's phone wait for the Owner switch or card."
+      },
+      "write": {
+        "tier": "ask",
+        "reason": "Writes on the Owner's phone wait for the Owner switch or card."
+      },
+      "bash": {
+        "tier": "ask",
+        "reason": "Shell runs only when bot-access.json shell_enabled is true on the phone."
+      },
+      "webfetch": {
+        "tier": "ask",
+        "reason": "Fetching from the phone is an Owner-visible action."
+      },
+      "websearch": {
+        "tier": "ask",
+        "reason": "Searching from the phone is an Owner-visible action."
+      },
+      "task": {
+        "tier": "block",
+        "reason": "The phone runner has no sub-agent tool."
+      },
+      "mcp:*": {
+        "tier": "block",
+        "reason": "The phone runner has no MCP servers."
+      },
+      "skill:*": {
+        "tier": "block",
+        "reason": "The phone runner loads no skills."
+      },
+      "git_push": {
+        "tier": "ask",
+        "reason": "Pushes from the phone follow the runner's Owner-gated job rules."
+      },
+      "gh_write": {
+        "tier": "ask",
+        "reason": "Comments and merges from the phone follow the runner's Owner rules."
+      },
+      "secrets": {
+        "tier": "block",
+        "reason": "AGENTS.md: no keys, tokens or passwords, ever."
+      },
+      "edit_github": {
+        "tier": "block",
+        "reason": "AGENTS.md rule 1: .github/ changes only on the Owner's tapped PR."
+      },
+      "edit_tools": {
+        "tier": "block",
+        "reason": "AGENTS.md rule 1: tools/ changes only on the Owner's tapped PR."
+      },
+      "push_main": {
+        "tier": "block",
+        "reason": "No bot pushes to main; the Owner merges."
+      },
+      "external_directory": {
+        "tier": "block",
+        "reason": "Outside /tmp is blocked; /tmp itself stays allowed (opencode.json today)."
+      },
+      "doom_loop": {
+        "tier": "block",
+        "reason": "Repeated identical calls are a stuck bot, not progress (opencode.json today)."
+      }
+    },
+    "gemini-harness": {
+      "read": {
+        "tier": "allow",
+        "reason": "The harness reads the files a job names."
+      },
+      "edit": {
+        "tier": "ask",
+        "reason": "Edits are proposed first; Owner card before they land."
+      },
+      "write": {
+        "tier": "ask",
+        "reason": "Writes are proposed first; Owner card before they land."
+      },
+      "bash": {
+        "tier": "block",
+        "reason": "The Gemini API harness runs no shell."
+      },
+      "webfetch": {
+        "tier": "allow",
+        "reason": "Research lanes fetch the pages a job names."
+      },
+      "websearch": {
+        "tier": "allow",
+        "reason": "Research lanes search for the sources a job names."
+      },
+      "task": {
+        "tier": "block",
+        "reason": "The harness has no sub-agent tool."
+      },
+      "mcp:*": {
+        "tier": "ask",
+        "reason": "A new MCP server is a new capability; Owner card first."
+      },
+      "skill:*": {
+        "tier": "block",
+        "reason": "The harness loads no skills."
+      },
+      "git_push": {
+        "tier": "block",
+        "reason": "The harness never pushes; a builder lane lands the change."
+      },
+      "gh_write": {
+        "tier": "ask",
+        "reason": "Labels and comments are writes; Owner card first."
+      },
+      "secrets": {
+        "tier": "block",
+        "reason": "No secrets, and never case, kid-profile or personal data on this lane."
+      },
+      "edit_github": {
+        "tier": "block",
+        "reason": "AGENTS.md rule 1: .github/ changes only on the Owner's tapped PR."
+      },
+      "edit_tools": {
+        "tier": "block",
+        "reason": "AGENTS.md rule 1: tools/ changes only on the Owner's tapped PR."
+      },
+      "push_main": {
+        "tier": "block",
+        "reason": "No bot pushes to main; the Owner merges."
+      },
+      "external_directory": {
+        "tier": "block",
+        "reason": "Outside /tmp is blocked; /tmp itself stays allowed (opencode.json today)."
+      },
+      "doom_loop": {
+        "tier": "block",
+        "reason": "Repeated identical calls are a stuck bot, not progress (opencode.json today)."
+      }
+    },
+    "muse": {
+      "read": {
+        "tier": "allow",
+        "reason": "Muse reads the repositories and files a job names."
+      },
+      "edit": {
+        "tier": "allow",
+        "reason": "Muse edits on a branch; the Owner merges."
+      },
+      "write": {
+        "tier": "allow",
+        "reason": "Muse writes on a branch; the Owner merges."
+      },
+      "bash": {
+        "tier": "allow",
+        "reason": "Muse runs tests and checks in its own workspace."
+      },
+      "webfetch": {
+        "tier": "allow",
+        "reason": "Research and critic work fetch the pages a job names."
+      },
+      "websearch": {
+        "tier": "allow",
+        "reason": "Research and critic work search for sources."
+      },
+      "task": {
+        "tier": "allow",
+        "reason": "Muse delegates bounded sub-tasks inside one job."
+      },
+      "mcp:*": {
+        "tier": "ask",
+        "reason": "Connector writes already raise an Owner approval card."
+      },
+      "skill:*": {
+        "tier": "allow",
+        "reason": "Muse loads its own playbooks for the job at hand."
+      },
+      "git_push": {
+        "tier": "ask",
+        "reason": "Pushes already raise an Owner approval card."
+      },
+      "gh_write": {
+        "tier": "ask",
+        "reason": "Labels, comments and PRs already raise an Owner approval card."
+      },
+      "secrets": {
+        "tier": "block",
+        "reason": "AGENTS.md: no keys, tokens or passwords, ever."
+      },
+      "edit_github": {
+        "tier": "block",
+        "reason": "AGENTS.md rule 1: .github/ changes only on the Owner's tapped PR."
+      },
+      "edit_tools": {
+        "tier": "block",
+        "reason": "AGENTS.md rule 1: tools/ changes only on the Owner's tapped PR."
+      },
+      "push_main": {
+        "tier": "block",
+        "reason": "No bot pushes to main; the Owner merges."
+      },
+      "external_directory": {
+        "tier": "block",
+        "reason": "Outside /tmp is blocked; /tmp itself stays allowed (opencode.json today)."
+      },
+      "doom_loop": {
+        "tier": "block",
+        "reason": "Repeated identical calls are a stuck bot, not progress (opencode.json today)."
+      }
+    }
+  }
+}
