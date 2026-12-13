@@ -1308,8 +1308,7 @@ def tick(github: ConductorGitHub, ledger: ConductorLedger, milestones: list[dict
         return outcome
     if not callable(api):
         return outcome
-    if os.environ.get("GITHUB_ACTIONS") != "true" \
-            and not os.environ.get("APCCS_AUDIT_FILE"):
+    if not os.environ.get("APCCS_AUDIT_FILE"):
         return outcome
     try:
         outcome["audit"] = audit_pass(github)
