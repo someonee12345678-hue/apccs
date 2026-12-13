@@ -105,10 +105,9 @@ def _parse_time(value: object) -> datetime | None:
 def _run_trace(repo: str, run: dict, client: object) -> dict:
     lines: list[str] = []
     step = str(run.get("step") or "")
-    getter = client.run_error_lines if hasattr(client, "run_error_lines") else None
-    if callable(getter):
+    if hasattr(client, "run_error_lines") and callable(client.run_error_lines):
         try:
-            got = getter(repo, run)
+            got = client.run_error_lines(repo, run)
             if isinstance(got, dict):
                 step = step or str(got.get("step") or "")
                 lines = list(got.get("error_lines") or [])
@@ -158,10 +157,9 @@ def collect(since: datetime, client: object | None = None,
                 if lane_no_pr and conclusion not in FAILED_CONCLUSIONS:
                     trace["kind"] = "lane-no-pr"
                 traces.append(trace)
-        list_issues = client.list_issues if hasattr(client, "list_issues") else None
-        if callable(list_issues):
+        if hasattr(client, "list_issues") and callable(client.list_issues):
             try:
-                issues = list_issues(repo, "codex-ci-fix") or []
+                issues = client.list_issues(repo, "codex-ci-fix") or []
             except Exception:
                 issues = []
             for issue in issues:
@@ -175,10 +173,9 @@ def collect(since: datetime, client: object | None = None,
                     "error_lines": error_lines(
                         f"{issue.get('title', '')}\n{issue.get('body', '')}"),
                     "pull_requests": []})
-        repairs = client.factory_repairs if hasattr(client, "factory_repairs") else None
-        if callable(repairs):
+        if hasattr(client, "factory_repairs") and callable(client.factory_repairs):
             try:
-                rows = repairs(repo, since) or []
+                rows = client.factory_repairs(repo, since) or []
             except Exception:
                 rows = []
             for row in rows:
@@ -477,11 +474,10 @@ def open_opencode_check_jobs(client: object, modes: list[dict]) -> list[str]:
     Errors: Client errors propagate to weekly(), which records them."""
     opened = []
     existing = ""
-    list_issues = client.list_issues if hasattr(client, "list_issues") else None
-    if callable(list_issues):
+    if hasattr(client, "list_issues") and callable(client.list_issues):
         for label in ("codex-ci", "codex-ci-fix"):
             try:
-                for issue in list_issues(FALLBACK_REPO, label) or []:
+                for issue in client.list_issues(FALLBACK_REPO, label) or []:
                     existing += f"{issue.get('title', '')}\n{issue.get('body', '')}\n"
             except Exception:
                 pass
@@ -589,8 +585,9 @@ class ConductorClient:
         self.github = github
 
     def _cross(self, repo: str) -> dict:
-        cross = self.github.cross if hasattr(self.github, "cross") else None
-        return cross(repo) if callable(cross) else {}
+        if hasattr(self.github, "cross") and callable(self.github.cross):
+            return self.github.cross(repo)
+        return {}
 
     def list_runs(self, repo: str, since: datetime) -> list[dict]:
         """Inputs: as named in the signature. Outputs: the result described by the name. Errors: assertion or input errors propagate."""
