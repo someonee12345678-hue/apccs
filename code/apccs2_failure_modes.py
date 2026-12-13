@@ -854,3 +854,60 @@ def _github_run_error_lines(self, repo: str, run: dict) -> dict:
 
 
 GitHubClient.run_error_lines = _github_run_error_lines
+
+
+# --- Keep configured signatures in log lines (apccs #462 review, appended 2026-12-13)
+def _signal_lines(log: str, limit: int = 20) -> list[str]:
+    """Inputs: Raw log text and a line cap. Outputs: Redacted lines that match
+    a rule in failure_modes.json first, then generic error lines, without
+    repeats. Errors: None; an unreadable modes file falls back to error words."""
+    try:
+        rules = [re.compile(mode["rule"], re.I | re.M) for mode in load_modes()]
+    except (OSError, ValueError, KeyError, re.error):
+        rules = []
+    lines = [redact(line.strip()) for line in str(log).splitlines() if line.strip()]
+    signed = [line for line in lines if any(rule.search(line) for rule in rules)]
+    generic = [line for line in lines if _ERROR_HINT.search(line)]
+    kept: list[str] = []
+    for line in signed + generic:
+        if line not in kept:
+            kept.append(line)
+    return kept[:limit]
+
+
+def _conductor_run_signal_lines(self, repo: str, run: dict) -> dict:
+    """Inputs: Repo and failed run. Outputs: The failed step and up to 20
+    lines: step names, then signature and error lines from the failed log.
+    Errors: API errors propagate to collect(); an unreadable log leaves the
+    step names only."""
+    options = self._cross(repo)
+    result = self.github.api(f"repos/{repo}/actions/runs/{run.get('id')}/jobs?per_page=100",
+                             **options)
+    step, names = _failed_steps(result)
+    log = ""
+    if hasattr(self.github, "gh") and callable(self.github.gh):
+        try:
+            log = self.github.gh("run", "view", str(run.get("id")), "--repo", repo,
+                                 "--log-failed", **options)
+        except Exception:  # expired logs are common; keep the step names
+            log = ""
+    found = _signal_lines(log) if log else []
+    return {"step": step, "error_lines": ([redact(line) for line in names] + found)[:20]}
+
+
+def _github_run_signal_lines(self, repo: str, run: dict) -> dict:
+    """Inputs: Repo and failed run. Outputs: The failed step and up to 20
+    lines: step names, then signature and error lines from each failed job.
+    Errors: HTTP errors on the job list propagate to collect()."""
+    result = self._api(f"repos/{repo}/actions/runs/{run.get('id')}/jobs?per_page=100")
+    step, names = _failed_steps(result)
+    found: list[str] = []
+    for job in (result.get("jobs", []) if isinstance(result, dict) else []):
+        if job.get("conclusion") in FAILED_CONCLUSIONS:
+            log = _github_job_log(self, repo, job.get("id"))
+            found += _signal_lines(log) if log else []
+    return {"step": step, "error_lines": ([redact(line) for line in names] + found)[:20]}
+
+
+ConductorClient.run_error_lines = _conductor_run_signal_lines
+GitHubClient.run_error_lines = _github_run_signal_lines
