@@ -861,3 +861,32 @@ def _run_script_entrypoint() -> None:
 
 if __name__ == "apccs2_fixit":
     _run_script_entrypoint()
+
+
+class GitHub(GitHub):
+    """Keep CLI diagnostics while preserving the REST status contract for callers."""
+
+    def gh(self, *args: str, token: str | None = None, body: str | None = None) -> str:
+        """Inputs: CLI arguments and body. Outputs: Command text. Errors: Bounded GitHubError."""
+        env = dict(self.base_env)
+        if token:
+            env["GH_TOKEN"] = token
+        try:
+            result = subprocess.run(["gh", *args], input=body or "", capture_output=True,
+                                    text=True, errors="replace", timeout=60, env=env, check=False)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise GitHubError("GitHub CLI unavailable or timed out") from error
+        if result.returncode:
+            detail = result.stderr.strip() or result.stdout.strip() or "GitHub command rejected"
+            raise GitHubError(detail[:300])
+        return result.stdout
+
+    def api(self, path: str, **kwargs: object) -> dict | list | None:
+        """Inputs: API path and options. Outputs: Decoded JSON. Errors: REST status or GraphQL detail."""
+        try:
+            return super().api(path, **kwargs)
+        except GitHubError as error:
+            status = re.search(r"\bHTTP (\d{3})\b", str(error))
+            if status and path != "graphql":
+                raise GitHubError(status[1]) from error
+            raise

@@ -2,7 +2,7 @@ name: APCCS guard
 run-name: "APCCS guard for PR #${{ github.event.pull_request.number }} at ${{ github.event.pull_request.head.sha }}"
 
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, synchronize, reopened, edited]
 
 permissions:
