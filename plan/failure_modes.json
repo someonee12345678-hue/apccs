@@ -1,0 +1,276 @@
+{
+  "source": "apccs #420 first trace set, Dec 1-12 2026, checked by Claude against run logs 12 Dec",
+  "note": "Seed counts are the Dec 1-12 trace-set counts from apccs #420, not live counts. Rule order is match order: specific modes before generic timeout/429. Spec modes get a wording fix, not an evaluator.",
+  "modes": [
+    {
+      "mode": "gate-module-not-found",
+      "rule": "ModuleNotFoundError:?\\s*(?:No module named\\s*)?['\\\"]?apccs2_",
+      "repo": "apccs",
+      "seed_count_dec_1_12": 20,
+      "owner_job": "apccs #396 gate sparse-checkout fix",
+      "status": "active",
+      "example": "Auto-merge gate ModuleNotFoundError: apccs2_context, still failing 09:37 UTC 12 Dec"
+    },
+    {
+      "mode": "guard-startup-failure",
+      "rule": "startup_failure.*(?:guard|pull_request_target)|(?:guard|pull_request_target).*startup_failure",
+      "repo": "apccs",
+      "seed_count_dec_1_12": 43,
+      "owner_job": "apccs #392",
+      "status": "active",
+      "example": "APCCS guard startup_failure, pull_request_target blocked on public repos"
+    },
+    {
+      "mode": "gate-startup-failure",
+      "rule": "startup_failure.*(?:auto-merge|gate)|(?:auto-merge|gate).*startup_failure",
+      "repo": "apccs",
+      "seed_count_dec_1_12": 13,
+      "owner_job": "apccs #396",
+      "status": "active",
+      "example": "Auto-merge gate startup_failure"
+    },
+    {
+      "mode": "builtin-annotation-shadow",
+      "rule": "'function' object is not subscriptable",
+      "repo": "apccs",
+      "seed_count_dec_1_12": 4,
+      "owner_job": "pre-merge ast check in this PR",
+      "status": "active",
+      "example": "APCCS tests TypeError on -> list[dict] annotation, method named list in same class"
+    },
+    {
+      "mode": "mission-file-list-pin",
+      "rule": "web/mission.*(?:file list|exact)|mission web test",
+      "repo": "apccs",
+      "seed_count_dec_1_12": 3,
+      "owner_job": "apccs tests owner",
+      "status": "active",
+      "example": "Mission web test pinning exact web/mission file list, one on main after #385 merged red"
+    },
+    {
+      "mode": "readability-sqlite-write",
+      "rule": "readability gate.*(?:sqlite|dynamic)|dynamic SQLite write",
+      "repo": "apccs",
+      "seed_count_dec_1_12": 2,
+      "owner_job": "apccs tests owner",
+      "status": "active",
+      "example": "Readability gate rejecting a dynamic SQLite write"
+    },
+    {
+      "mode": "q1-part3-tests",
+      "rule": "q1_part3",
+      "repo": "apccs",
+      "seed_count_dec_1_12": 2,
+      "owner_job": "apccs tests owner",
+      "status": "active",
+      "example": "APCCS tests q1_part3 failures"
+    },
+    {
+      "mode": "conductor-graphql-revert",
+      "rule": "GraphQL.*revert|revert.*refused",
+      "repo": "apccs",
+      "seed_count_dec_1_12": 2,
+      "owner_job": "apccs #396",
+      "status": "active",
+      "example": "Conductor GraphQL revert refused, real error thrown away"
+    },
+    {
+      "mode": "intended-plan-block",
+      "rule": "intended block|plan PR.*blocked",
+      "repo": "apccs",
+      "seed_count_dec_1_12": 2,
+      "owner_job": "none (intended)",
+      "status": "active",
+      "example": "APCCS guard intended blocks on plan PRs, Dec 2"
+    },
+    {
+      "mode": "codex-auth-missing",
+      "rule": "CODEX_AUTH_JSON is missing or invalid",
+      "repo": "workflows",
+      "seed_count_dec_1_12": 15,
+      "owner_job": "Codex sign-in job",
+      "status": "active",
+      "example": "Codex CI CODEX_AUTH_JSON missing/invalid, 3-9 Dec before sign-in"
+    },
+    {
+      "mode": "codex-auth-save-500",
+      "rule": "saving.*auth.*500|auth secret.*HTTP 500|refreshed auth.*500",
+      "repo": "workflows",
+      "seed_count_dec_1_12": 1,
+      "owner_job": "Codex CI job",
+      "status": "active",
+      "example": "Saving refreshed auth secret got HTTP 500, PR step refused"
+    },
+    {
+      "mode": "codex-usage-out",
+      "rule": "Codex usage (?:out|exhausted)|usage limit.*codex",
+      "repo": "workflows",
+      "seed_count_dec_1_12": 1,
+      "owner_job": "lane budget (Workflows #103)",
+      "status": "active",
+      "example": "Codex usage out"
+    },
+    {
+      "mode": "workflow-file-push-refused",
+      "rule": "push refused.*workflow|workflow-file change.*refused|refusing to allow.*workflow",
+      "repo": "workflows",
+      "seed_count_dec_1_12": 1,
+      "owner_job": "apccs #396",
+      "status": "active",
+      "example": "Push refused for a workflow-file change"
+    },
+    {
+      "mode": "branch-push-refused",
+      "rule": "branch push.*(?:refused|rejected)|push.*rejected.*branch",
+      "repo": "workflows",
+      "seed_count_dec_1_12": 3,
+      "owner_job": "Codex CI job",
+      "status": "active",
+      "example": "Codex CI branch pushes refused"
+    },
+    {
+      "mode": "codex-signin-device-code",
+      "rule": "device code not entered|sign-in.*15 minutes",
+      "repo": "workflows",
+      "seed_count_dec_1_12": 6,
+      "owner_job": "Codex sign-in job",
+      "status": "active",
+      "example": "Device code not entered within 15 minutes, 2-3 Dec"
+    },
+    {
+      "mode": "phone-ip-no-new",
+      "rule": "exit node gave no new IP|no new IP",
+      "repo": "workflows",
+      "seed_count_dec_1_12": 9,
+      "owner_job": "Phone IP check job",
+      "status": "active",
+      "example": "Phone IP check: exit node gave no new IP"
+    },
+    {
+      "mode": "opencode-wrong-model-id",
+      "rule": "nvidia/minimaxai/minimax-m3\\.1-flash|wrong model id|model.*not found.*provider",
+      "repo": "Opencode-",
+      "seed_count_dec_1_12": 2,
+      "owner_job": "codex-ci job for Opencode- model-id check",
+      "status": "active",
+      "example": "Wrong model id nvidia/minimaxai/minimax-m3.1-flash"
+    },
+    {
+      "mode": "opencode-missing-prompt",
+      "rule": "missing PROMPT|PROMPT.*(?:missing|required).*issues|issues event.*no PROMPT",
+      "repo": "Opencode-",
+      "seed_count_dec_1_12": 1,
+      "owner_job": "codex-ci job for Opencode- PROMPT check",
+      "status": "active",
+      "example": "Missing PROMPT on an issues event"
+    },
+    {
+      "mode": "provider-429",
+      "rule": "\\b429\\b|Too Many Requests",
+      "repo": "Opencode-",
+      "seed_count_dec_1_12": 19,
+      "owner_job": "lane budget (Workflows #103)",
+      "status": "active",
+      "example": "NVIDIA 429 Too Many Requests in opencode runs"
+    },
+    {
+      "mode": "groq-token-limit",
+      "rule": "gpt-oss-120b.*(?:tokens-per-minute|tokens per|TPM|TPD)|tokens-per-(?:minute|day) limit",
+      "repo": "Opencode-",
+      "seed_count_dec_1_12": 12,
+      "owner_job": "lane budget (Workflows #103)",
+      "status": "active",
+      "example": "Groq gpt-oss-120b tokens-per-minute/day limit"
+    },
+    {
+      "mode": "request-too-large",
+      "rule": "request too large|payload too large|\\b413\\b",
+      "repo": "Opencode-",
+      "seed_count_dec_1_12": 11,
+      "owner_job": "lane budget / prompt size",
+      "status": "active",
+      "example": "Groq request too large"
+    },
+    {
+      "mode": "zen-free-limit",
+      "rule": "Zen free limit|free limit reached",
+      "repo": "Opencode-",
+      "seed_count_dec_1_12": 5,
+      "owner_job": "lane budget (Workflows #103)",
+      "status": "active",
+      "example": "Zen free limit"
+    },
+    {
+      "mode": "insufficient-balance-free",
+      "rule": "insufficient balance",
+      "repo": "Opencode-",
+      "seed_count_dec_1_12": 4,
+      "owner_job": "provider routing",
+      "status": "active",
+      "example": "Insufficient balance on a free model"
+    },
+    {
+      "mode": "content-safety-down",
+      "rule": "content[- ]safety.*(?:down|unavailable|error)",
+      "repo": "Opencode-",
+      "seed_count_dec_1_12": 6,
+      "owner_job": "provider routing",
+      "status": "active",
+      "example": "Content-safety service down"
+    },
+    {
+      "mode": "provider-header-timeout",
+      "rule": "header timeout|headers? timed out",
+      "repo": "Opencode-",
+      "seed_count_dec_1_12": 4,
+      "owner_job": "provider routing",
+      "status": "active",
+      "example": "Provider header timeout"
+    },
+    {
+      "mode": "opencode-step-timeout",
+      "rule": "step timeout|timed out after \\d+ ?min|timeout.*(?:NVIDIA|Groq|Zen) (?:review|fast)",
+      "repo": "Opencode-",
+      "seed_count_dec_1_12": 39,
+      "owner_job": "lane budget / step timeouts",
+      "status": "active",
+      "example": "Step timeouts: NVIDIA review 60m x19, NVIDIA fast 35m x10, Groq 15m x10, Zen 20m x9"
+    },
+    {
+      "mode": "pr-tests-action-required",
+      "rule": "action_required.*(?:PR tests|0 jobs)|PR tests.*action_required",
+      "repo": "Opencode-",
+      "seed_count_dec_1_12": 11,
+      "owner_job": "Opencode- #397",
+      "status": "active",
+      "example": "PR tests action_required with 0 jobs (35 failed runs same period)"
+    },
+    {
+      "mode": "factory-action-required",
+      "rule": "action_required.*[Ff]actory|[Ff]actory.*action_required",
+      "repo": "Opencode-",
+      "seed_count_dec_1_12": 7,
+      "owner_job": "Opencode- #397",
+      "status": "active",
+      "example": "Factory action_required since 11 Dec, same cause as PR tests"
+    },
+    {
+      "mode": "lane-step-timeout",
+      "rule": "timed_out|timed out|step timeout",
+      "repo": "Opencode-",
+      "seed_count_dec_1_12": 39,
+      "owner_job": "lane budget / step timeouts",
+      "status": "active",
+      "example": "Generic timed-out lane step not matched by a provider-specific mode"
+    },
+    {
+      "mode": "spec-unclear-instruction",
+      "rule": "did what the issue (?:literally )?said|unclear instruction|spec failure",
+      "repo": "apccs",
+      "seed_count_dec_1_12": 0,
+      "owner_job": "wording fix: plan/handoffs/JOB_FIT.md or the issue",
+      "status": "spec",
+      "example": "Bot did what an unclear issue literally said; fix wording before any evaluator"
+    }
+  ]
+}
