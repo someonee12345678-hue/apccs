@@ -34,3 +34,5 @@ checks it first and reports `Missing tool: name` if it cannot proceed.
 The imported Conductor tick runs the scan. The current scheduled script exits before
 the appended definitions load. Scheduled checks need the entry point moved below them
 or a workflow invocation that imports the module and calls its main function.
+
+The Conductor tick step is started by importing the module and calling its `main()` function, keeping `--scheduled`, so every block appended after the original `if __name__ == "__main__":` line loads before the tick runs. Running the file as a script exits at that line first, so the job fit wrapper of `tick` never loads. The workflow line itself is an Owner change: it is given in full in the pull request for issue #416 and is not live until the Owner applies it.
