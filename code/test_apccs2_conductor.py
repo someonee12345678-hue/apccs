@@ -180,9 +180,11 @@ class TestConductor338(unittest.TestCase):
                 patch.object(conductor.argparse.ArgumentParser, "parse_args",
                              return_value=conductor.argparse.Namespace(scheduled=True)):
             self.assertEqual(conductor.main(), 0)
-        self.assertEqual(self.ledger.data["wake"], RESET.isoformat())
-        self.assertIn("waiting for opencode until", self.ledger.data["message"])
-        self.assertEqual(self.github.calls, [])
+        # apccs #417 supersedes the old expectation: Codex out routes to
+        # Muse instead of waiting for opencode.
+        self.assertIsNone(self.ledger.data["wake"])
+        self.assertIn("Dispatched #10 on muse", self.ledger.data["message"])
+        self.assertEqual(self.github.calls, [("muse", 10)])
         self.github.states["opencode"] = conductor.lane("unknown")
         self.assertIsNone(self.tick()["wake"])
 
@@ -498,6 +500,140 @@ class AutoMergeV3RecoveryTests(unittest.TestCase):
         self.assertIn("differs", merge_tested_revert(github, revert, self.pull))
         self.assertTrue(all(call.args[0] == "GET" for call in github.request.call_args_list))
 
+
+
+class InstantPickup417Tests(unittest.TestCase):
+    print("Canary check: Instant pickup -> Muse")
+
+    def fake_github(self, issues: list, runs: list) -> Mock:
+        """Inputs: Synthetic issues and runs. Outputs: A fake GitHub client.
+        Errors: None."""
+        github = Mock()
+        github.cross_token = "made-up-token"
+        github.cross.return_value = {}
+        github.pages.return_value = issues
+        github.runs.return_value = runs
+        github.api.return_value = {"number": 900}
+        return github
+
+    def queued_issue(self) -> dict:
+        """Inputs: None. Outputs: One eligible codex-ci issue.
+        Errors: None."""
+        return {"number": 417, "title": "Instant pickup", "body": "Do it.",
+                "created_at": NOW.isoformat(),
+                "labels": [{"name": "codex-ci"}]}
+
+    def test_417_issue_opened_dispatches_once_after_delay(self) -> None:
+        """Inputs: An opened-issue event and one queued codex-ci issue.
+        Outputs: One dispatch, after the 20 second label-index wait.
+        Errors: Assertion failures fail the test."""
+        github = self.fake_github([self.queued_issue()], [])
+        waits = []
+        result = conductor.instant_codex_dispatch(
+            github, "issues", "opened", sleep=waits.append)
+        self.assertEqual(result, 417)
+        self.assertEqual(waits, [20])
+        github.api.assert_called_once_with(
+            f"repos/{conductor.WORKFLOWS}/actions/workflows/codex-ci.yml/dispatches",
+            method="POST", token="made-up-token",
+            data={"ref": "main", "inputs": {"dry_run": "false"}})
+
+    def test_417_already_queued_dispatches_nothing(self) -> None:
+        """Inputs: A queued codex-ci run. Outputs: No second dispatch.
+        Errors: Assertion failures fail the test."""
+        github = self.fake_github([self.queued_issue()], [{"status": "queued"}])
+        self.assertIsNone(conductor.instant_codex_dispatch(github))
+        github.api.assert_not_called()
+        taken = dict(self.queued_issue(),
+                     labels=[{"name": "codex-ci"}, {"name": "codex-taken"}])
+        github = self.fake_github([taken], [])
+        self.assertIsNone(conductor.instant_codex_dispatch(github))
+        github.api.assert_not_called()
+
+    def test_417_stall_over_ten_minutes_cards_and_notifies_once(self) -> None:
+        """Inputs: Work waiting 11 minutes, checked twice.
+        Outputs: One Stalled card and one owner notification, no repeat.
+        Errors: Assertion failures fail the test."""
+        work = [{"lane": "codex", "issue": 417, "running": False,
+                 "since": (NOW - timedelta(minutes=11)).isoformat(),
+                 "reason": "codex-ci work is waiting with no run started",
+                 "backup": "muse"}]
+        cards = conductor.stall_cards(work, NOW)
+        self.assertEqual(len(cards), 1)
+        self.assertTrue(cards[0]["title"].startswith("Stalled: codex — "))
+        github = self.fake_github([], [])
+        ledger = LedgerFixture()
+        ledger.issue = 50
+        fresh = conductor.publish_stall_cards(github, ledger, cards, NOW)
+        self.assertEqual(len(fresh), 1)
+        self.assertEqual(ledger.data["waiting_cards"], cards)
+        self.assertEqual(github.api.call_count, 1)
+        self.assertIn("Backup lane: muse",
+                      github.api.call_args.kwargs["data"]["body"])
+        again = conductor.publish_stall_cards(
+            github, ledger, conductor.stall_cards(work, NOW), NOW)
+        self.assertEqual(again, [])
+        self.assertEqual(github.api.call_count, 1)
+        fresh_work = [dict(work[0], since=(NOW - timedelta(minutes=9)).isoformat())]
+        self.assertEqual(conductor.stall_cards(fresh_work, NOW), [])
+
+    def test_417_muse_routed_task_card_and_hook(self) -> None:
+        """Inputs: A codex-ci task routed to Muse.
+        Outputs: The muse label set, codex-ci removed, card carries the task.
+        Errors: Assertion failures fail the test."""
+        github = self.fake_github([], [])
+        card = conductor.muse_trigger(github, self.queued_issue())
+        self.assertEqual(card["body"], "Do it.")
+        self.assertIn("Instant pickup", card["title"])
+        calls = [(call.args[0], call.kwargs.get("method"),
+                  call.kwargs.get("data")) for call in github.api.call_args_list]
+        self.assertEqual(calls[0][2], {"labels": ["muse"]})
+        self.assertEqual(calls[1][1], "DELETE")
+        self.assertTrue(calls[1][0].endswith("/labels/codex-ci"))
+
+    def test_417_codex_out_one_muse_issue_and_no_duplicate(self) -> None:
+        """Inputs: Codex out, then a restart with the handoff already open.
+        Outputs: Exactly one for-muse issue; muse-lane labelled.
+        Errors: Assertion failures fail the test."""
+        github = self.fake_github([], [])
+        data = {}
+        job = conductor.muse_handoff(github, self.queued_issue(), data)
+        self.assertEqual(job["number"], 900)
+        created = [call for call in github.api.call_args_list
+                   if call.args[0].endswith("/issues")
+                   and call.kwargs.get("method") == "POST"]
+        self.assertEqual(len(created), 1)
+        self.assertEqual(created[0].kwargs["data"]["labels"], ["for-muse"])
+        self.assertIn("apccs #417", created[0].kwargs["data"]["body"])
+        labelled = [call.kwargs.get("data") for call in github.api.call_args_list]
+        self.assertIn({"labels": ["muse-lane"]}, labelled)
+        self.assertIsNone(conductor.muse_handoff(
+            github, self.queued_issue(), data))
+        marker = conductor.MUSE_HANDOFF_MARKER.format(number=417)
+        restarted = self.fake_github(
+            [{"number": 901, "title": "Muse build", "body": marker,
+              "labels": [{"name": "for-muse"}]}], [])
+        self.assertIsNone(conductor.muse_handoff(
+            restarted, self.queued_issue(), {}))
+        creates = [call for call in restarted.api.call_args_list
+                   if call.args[0].endswith("/issues")
+                   and call.kwargs.get("method") == "POST"]
+        self.assertEqual(creates, [])
+
+    def test_417_codex_ready_routes_as_before(self) -> None:
+        """Inputs: Codex ready and out lane observations.
+        Outputs: Ready keeps the old routing; out routes to muse.
+        Errors: Assertion failures fail the test."""
+        github = GitHubFixture()
+        lanes = dict(github.states)
+        settings = conductor.registry()
+        worker, _reason, _wake = conductor.choose_route(
+            github, github.issue(10), lanes, NOW, "owner", settings)
+        self.assertNotEqual(worker, "muse")
+        lanes["codex"] = conductor.lane("out", RESET)
+        worker, _reason, _wake = conductor.choose_route(
+            github, github.issue(10), lanes, NOW, "owner", settings)
+        self.assertEqual(worker, "muse")
 
 if __name__ == "__main__":
     unittest.main()

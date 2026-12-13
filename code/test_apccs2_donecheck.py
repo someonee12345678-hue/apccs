@@ -216,5 +216,17 @@ class DoneCheckTests(unittest.TestCase):
         self.assertEqual(lane_summary([], now)["counts"]["partial"], 0)
 
 
+
+class MuseBranch417Tests(unittest.TestCase):
+    def test_417_muse_branch_names_its_issue(self) -> None:
+        """Inputs: Muse branch pull requests.
+        Outputs: The source issue number, like a codex-ci branch.
+        Errors: Assertion failures fail the test."""
+        for ref in ("muse/417", "muse/apccs-417"):
+            pull = {"body": "", "head": {"ref": ref}}
+            self.assertEqual(issue_number(pull), 417)
+        clash = {"body": "Closes #418", "head": {"ref": "muse/apccs-417"}}
+        self.assertIsNone(issue_number(clash))
+
 if __name__ == "__main__":
     unittest.main()
