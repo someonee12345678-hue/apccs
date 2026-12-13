@@ -203,8 +203,10 @@ def classify(event: dict) -> str:
     Order (issue #423, point 2): an explicit Bot: trailer or bot: marker
     wins over every rule; then the [bot] author, branch prefix, known
     first lines and the auto-merge gate's merge comment rules are
-    collected — if two of those disagree the answer is "unknown", never a
-    guess. Anything else from the Owner's account is "owner"; anything
+    collected. Two of these signals can disagree. For example, a Claude footer
+    on another bot's branch conflicts with the lane inferred from the
+    branch prefixes. Return "unknown" in that case, never a guess.
+    Anything else from the Owner's account is "owner"; anything
     else at all is "unknown". Errors: ValueError if event is not a dict."""
     if not isinstance(event, dict):
         raise ValueError("event must be a dict")
@@ -518,8 +520,12 @@ def collect_and_append(client: object, path: str | Path, repos: tuple[str, ...]=
     """Inputs: client, audit file, repositories.
     Outputs: {"added", "total", "since"} — collection resumes from the
     newest event already in the file (dedupe covers the overlap), or
-    from 48 hours ago when the file is empty. The file is kept between
-    runs by actions/cache or as a run artifact; it is never committed. Errors: client and write failures propagate; nothing is guessed."""
+    from 48 hours ago when the file is empty. The hourly Conductor pass
+    follows the job-fit scan (#399). Keep the JSONL file between runs with
+    actions/cache the same way the lane budget restores its ledger. The
+    runner patch stages that step. A restored run artifact works too.
+    Never commit the file to main.
+    Errors: client and write failures propagate; nothing is guessed."""
     existing = load_events(path)
     if since is None and existing:
         # Revisit a short interval for events indexed during the previous run.
@@ -712,7 +718,11 @@ def render_report(events: list[dict], traces: dict | None = None) -> str:
     """Inputs: audit event rows and optional {merge event id: trace text}.
     Outputs: the report issue body — per day and repo, bot vs Owner vs
     unknown counts; the last 20 merges with writer and merger; and every
-    red or missing-tests merge with its trace (or the trace command). Errors: none for well-formed event rows."""
+    red or missing-tests merge with its trace (or the trace command).
+    When a merge lands with red or missing tests and the failure log
+    (#398) isn't on your base, put the trace directly in this issue's body
+    so the reader can see the affected files plus the writer and run links.
+    Errors: none for well-formed event rows."""
     counts: Counter = Counter()
     for row in events:
         day = str(row.get("time") or "")[:10] or "unknown day"

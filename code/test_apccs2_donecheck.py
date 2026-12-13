@@ -228,5 +228,59 @@ class MuseBranch417Tests(unittest.TestCase):
         clash = {"body": "Closes #418", "head": {"ref": "muse/apccs-417"}}
         self.assertIsNone(issue_number(clash))
 
+
+class MetadataEvidenceTests(unittest.TestCase):
+    scope = ("Touch nothing under `.github/` or `tools/`, and not `AGENTS.md`. "
+             "Conductor changes are an appended block only.")
+    suite = '`python3 -I tools/run_all_tests.py` prints "SAFE TO MERGE". Stdlib only.'
+    draft = 'One draft PR titled "New report". It waits for the Owner\'s merge tap.'
+
+    def _assess(self, item, changes=None, *, new=b"import os\n", **fields):
+        from unittest.mock import patch
+        github = Mock()
+        changes = changes or [dict(filename="code/apccs2_conductor.py", status="modified")]
+        intake = {"author_association": "OWNER", "body": "Checks:\n- " + item}
+        run = {"id": 99, "head_sha": fields.pop("run_head", "abcd"),
+               "conclusion": fields.pop("conclusion", "success")}
+        github.request.side_effect = [intake, {"workflow_runs": [run]}]
+        pr = dict(number=2, head={"sha": "abcd", "ref": "muse/1"}, draft=True,
+                  title="New report", changed_files=len(changes))
+        pr.update(fields)
+        with patch("apccs2_automerge_rules.blob_reader",
+                   return_value=lambda path, head: new if head else b"import os\n"):
+            return assess_pull(github, "example/demo", pr, changes, dry_run=True)["verdict"]
+
+    def test_455_negative_path_scope_requires_complete_diff(self) -> None:
+        """Inputs: Full and partial diffs. Outputs: Verified byte prefix only. Errors: Assertions."""
+        self.assertEqual(self._assess(self.scope, new=b"import os\nvalue = 2\n"), "complete")
+        self.assertEqual(self._assess(self.scope, changed_files=3), "partial")
+        self.assertEqual(self._assess(self.scope, new=b"other = 1\n"), "partial")
+        for change in (dict(filename="AGENTS.md", status="removed"),
+                       dict(filename="code/new.py", previous_filename="tools/old.py", status="renamed"),
+                       dict(filename=".github/workflows/job.yml", status="added")):
+            self.assertEqual(self._assess(self.scope, [change]), "partial")
+
+    def test_455_check_requires_green_current_revision_and_stdlib(self) -> None:
+        """Inputs: CI and import records. Outputs: Verified run only. Errors: Assertions."""
+        self.assertEqual(self._assess(self.suite), "complete")
+        self.assertEqual(self._assess(self.suite, run_head="old"), "partial")
+        self.assertEqual(self._assess(self.suite, conclusion="failure"), "partial")
+        self.assertEqual(self._assess(self.suite, new=b"import external_library\n"), "partial")
+        self.assertEqual(check("Checks:\n- " + self.suite, pull(
+            changed("tools/run_all_tests.py", "SAFE TO MERGE")))["verdict"], "partial")
+
+    def test_455_exact_draft_and_feature_report(self) -> None:
+        """Inputs: PR metadata and report code. Outputs: Direct evidence. Errors: Assertions."""
+        self.assertEqual(self._assess(self.draft), "complete")
+        self.assertEqual(self._assess(self.draft, draft=False), "partial")
+        self.assertEqual(self._assess(self.draft, title="New report!"), "partial")
+        report = "**Report.** Show missing tests."
+        feature = changed("code/report.py", 'def report():', '    return "Show missing tests"')
+        tests = changed("code/test_report.py", "def test_report():", '    assert report() == "Show missing tests"')
+        self.assertEqual(self._assess(report, [feature]), "partial")
+        self.assertEqual(self._assess(report, [feature, tests]), "complete")
+        self.assertEqual(self._assess(report, [changed("code/report.py", "pass"), tests]), "partial")
+
+
 if __name__ == "__main__":
     unittest.main()
