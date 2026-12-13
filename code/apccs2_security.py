@@ -268,11 +268,14 @@ def collect(client: object=None, repos: list=REPOS, texts: list=(), workflows: o
     for repo, path, text in workflows:
         findings.extend(scan_workflow(repo, path, text))
         findings.extend(scan_text(repo, path, text, "workflow"))
-    query = osv or osv_query
     for repo, path, text in dependency_files:
         for dep in parse_dependencies(path, text):
             try:
-                vulns = query(dep["package"], dep["version"], dep["ecosystem"])
+                if osv is not None:
+                    vulns = osv(dep["package"], dep["version"], dep["ecosystem"])
+                else:
+                    vulns = osv_query(dep["package"], dep["version"],
+                                      dep["ecosystem"])
             except Exception:
                 line = f"NOT CHECKED: {repo} osv {dep['package']}"
                 if line not in not_checked:
