@@ -1632,3 +1632,51 @@ def tick(github: ConductorGitHub, ledger: ConductorLedger,
     outcome["tool_rules"] = tool_rules_daily_pass(github, ledger, now)
     ledger.publish()
     return outcome
+
+
+# Cost (#424) uses the existing STOP-aware fit scan and ledger publication.
+_before_cost_tick = tick
+_before_cost_route = choose_route
+
+
+def tick(github: ConductorGitHub, ledger: ConductorLedger, milestones: list[dict],
+         now: datetime, profile: str = "owner", settings: dict | None = None) -> dict:
+    """Inputs: Tick arguments and existing Conductor ledger.
+    Outputs: Normal tick with a weekly cost review in the same ledger.
+    Errors: The underlying tick's errors propagate.
+    """
+    if profile != "owner" or not isinstance(github, _fit_client) or not isinstance(ledger.data, dict):
+        return _before_cost_tick(github, ledger, milestones, now, profile, settings)
+    github.cost_context = now, ledger.data, trusted
+    github.cost_section = None
+    github.cost_flags = ledger.data.get("cost_review", {}).get("flags", [])
+    try:
+        return _before_cost_tick(github, ledger, milestones, now, profile, settings)
+    finally:
+        github.cost_context = None
+
+
+def choose_route(github: ConductorGitHub, issue: dict, lanes: dict, now: datetime,
+                 profile: str, settings: dict,
+                 excluded: set[str] | tuple = ()) -> tuple[str | None, str | None, str | None]:
+    """Inputs: Existing route constraints and weekly flags on the scan client.
+    Outputs: Try unflagged lanes of the same kind first, then the original fallbacks.
+    Errors: Underlying eligibility and preflight failures propagate.
+    """
+    flags = vars(github).get("cost_flags") if profile == "owner" else None
+    if flags is None:
+        return _before_cost_route(github, issue, lanes, now, profile, settings, excluded)
+    # The disabled OpenCode runner can supply historical usage only.
+    unavailable = set(excluded) | {"opencode"}
+    if flags:
+        kind = fit_scan.fit.job_needs(issue)["task_kind"]
+        costly = {flag["lane"] for flag in flags if flag["kind"] == kind}
+        if costly:
+            preferred = unavailable | costly
+            choice = _before_cost_route(github, issue, lanes, now, profile, settings, preferred)
+            if choice[0]:
+                return choice
+            if ("muse" not in preferred and lanes.get("muse", {}).get("state") == "ready"
+                    and github.preflight("muse", issue) is None):
+                return "muse", None, None
+    return _before_cost_route(github, issue, lanes, now, profile, settings, unavailable)

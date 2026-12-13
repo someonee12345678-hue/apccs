@@ -224,3 +224,109 @@ if __name__ == "__main__":
     args = parser.parse_args()
     result = check(job_needs(json.loads(args.issue_file.read_text())), lane_supply(args.worker))
     print(result["verdict"], result["line"])
+
+
+# Cost of attempts and of successful jobs (#424).
+from collections import defaultdict
+from datetime import timedelta
+from statistics import median
+
+from apccs2_fixit import timestamp
+
+
+def cost_table(receipts: list[dict], now: datetime) -> list[dict]:
+    """Inputs: Unique terminal job receipts and an aware observation time.
+    Outputs: Rolling costs per lane and job kind. Failed attempts count as spend.
+    Errors: Conflicting duplicate jobs or a naive time raise ValueError.
+    """
+    if now.tzinfo is None:
+        raise ValueError("Cost windows require an aware time")
+    groups = defaultdict(list)
+    seen = {}
+    for job in receipts:
+        key = job["lane"], job["run_id"]
+        if key in seen:
+            if seen[key] != job:
+                raise ValueError("Conflicting job receipt")
+            continue
+        seen[key] = job
+        at = timestamp(job["at"])
+        if not at or at > now:
+            continue
+        for days in (7, 30):
+            if now - timedelta(days=days) <= at:
+                groups[days, job["task_kind"], job["lane"]].append(job)
+    rows = []
+    for (days, kind, lane), jobs in sorted(groups.items()):
+        measured = [j for j in jobs if type(j["tokens"]) is int]
+        costs = [j["tokens"] for j in measured]
+        passed = sum(j["outcome"] == "OK" for j in measured)
+        rate = sum(j["outcome"] == "OK" for j in jobs) / len(jobs)
+        rows.append(dict(days=days, kind=kind, lane=lane, jobs=len(jobs),
+                         pass_rate=rate, measured=len(costs),
+                         median=median(costs) if costs else capability.UNKNOWN,
+                         per_pass=sum(costs) / passed if passed else capability.UNKNOWN))
+    return rows
+
+
+def costly_lanes(rows: list[dict]) -> list[dict]:
+    """Inputs: Rolling cost rows.
+    Outputs: One flag per lane and kind, preferring the shorter matching window.
+    Errors: Malformed table rows raise. Unmeasured jobs cannot establish a flag.
+    """
+    groups = defaultdict(list)
+    for row in rows:
+        if (row["pass_rate"] >= .8 and row["jobs"] >= 5 and row["measured"] >= 5
+                and row["per_pass"] != capability.UNKNOWN):
+            groups[row["days"], row["kind"]].append(row)
+    flags = {}
+    for _, candidates in sorted(groups.items()):
+        cheapest = min(candidates, key=lambda item: item["per_pass"])
+        for row in candidates:
+            if row["per_pass"] > 2 * cheapest["per_pass"]:
+                flags.setdefault((row["lane"], row["kind"]), dict(
+                    lane=row["lane"], kind=row["kind"], days=row["days"],
+                    per_pass=row["per_pass"], cheapest=cheapest["lane"],
+                    baseline=cheapest["per_pass"]))
+    return list(flags.values())
+
+
+def weekly_cost_review(ledger: dict, rows: list[dict], now: datetime) -> list[dict]:
+    """Inputs: Conductor ledger, current costs and UTC time.
+    Outputs: Flags effective until the next weekly review, with one ledger row per flag.
+    Errors: Malformed costs raise without replacing the prior review.
+    """
+    review = ledger.get("cost_review", {})
+    last = timestamp(review.get("at"))
+    if last and now < last + timedelta(days=7):
+        return review["flags"]
+    flags = costly_lanes(rows)
+    at = now.isoformat()
+    ledger["cost_review"] = {"at": at, "flags": flags}
+    log = ledger.get("cost_log", [])
+    ledger["cost_log"] = (log + [dict(flag, at=at, reason="passes but costly")
+                                 for flag in flags])[-50:]
+    return flags
+
+
+def render_costs(rows: list[dict], flags: list[dict]) -> str:
+    """Inputs: Rolling cost table and active weekly flags.
+    Outputs: Markdown section with measurement coverage. Errors: Invalid rows raise.
+    """
+    def _fmt(value):
+        return value if value == capability.UNKNOWN else f"{value:,.1f}".removesuffix(".0")
+
+    active = {(flag["lane"], flag["kind"]) for flag in flags}
+    lines = ["## Job costs", "",
+             "Tokens per pass includes failed attempts. Only jobs with measured usage enter "
+             "token statistics. Flags are reviewed weekly.", "",
+             "| Days | Lane | Kind | Jobs | Pass rate | Measured | Median tokens/job | Tokens per passed job | Flag |",
+             "|---:|---|---|---:|---:|---:|---:|---:|---|"]
+    for row in rows:
+        flag = "passes but costly" if (row["lane"], row["kind"]) in active else ""
+        lines.append(f"| {row['days']} | {row['lane']} | {row['kind']} | {row['jobs']} "
+                     f"| {row['pass_rate']:.0%} | {row['measured']} | {_fmt(row['median'])} "
+                     f"| {_fmt(row['per_pass'])} | {flag} |")
+    if not rows:
+        lines.append("| 7 / 30 | — | — | 0 | — | 0 | unknown | unknown | |")
+    return "\n".join(lines)

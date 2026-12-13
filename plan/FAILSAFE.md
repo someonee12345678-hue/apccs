@@ -30,3 +30,9 @@ uclrcde, omniguide and corolla-obd went public at 17:54. Before that, Claude che
 | Part | How it fails | What notices | What takes over | What prevents it |
 |---|---|---|---|---|
 | **Muse feeder** (Opencode- `muse-feeder.yml`, `tools/muse_feeder.py`) and the **Gemini lane** (`gemini-research.yml`) | Muse stops at a permission prompt or stops taking jobs; Muse reaches its 190 million token research cap; Gemini's daily free quota runs out; QUEUE_TOKEN or GEMINI_API_KEY is missing; the feeder run itself fails. | The feeder, on every issue event and every 30 minutes: a taken job with no push, reply or PR for 2 working hours (09:00–22:00 Vancouver), or nothing taken for 2 working hours while jobs wait. It posts one notice that mentions the Owner on the "Muse feeder ledger" issue (GitHub emails him). A failed feeder run shows red in Actions and the next event or half hour runs it again. | The stalled or overflow batch moves to the Gemini API harness by itself (draft PR on `gemini/<issue>`). A batch Gemini can't take (no source pages, a child's profile data) gets `needs-claude` for a Claude session. Quota used up: the batch waits for the 00:20 Pacific run, with one line on the issue. Missing token or key: everything else keeps running and the one-line link to add it is posted once a day. | Bundles with their sites listed up front, so Muse approves each once; one GitHub write per bundle; Gemini only gets batches with source pages; the phone runner skips `muse-lane` jobs so two lanes never do the same job. |
+
+## Job costs (#424)
+
+| Part | How it fails | What notices | What takes over | What prevents it |
+|---|---|---|---|---|
+| Job fit cost report | A log expires or GitHub discovery fails | Job fit shows unknown usage or an unavailable report | The next scan retries. Existing flags survive a failed discovery. | Only attributable measurements count. A flag changes order for one kind and leaves the fallback available. |
