@@ -1515,5 +1515,3 @@ def tick(github: ConductorGitHub, ledger: ConductorLedger, milestones: list[dict
     if changed:
         ledger.publish()
     return outcome
-
-
