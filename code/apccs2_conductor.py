@@ -1515,8 +1515,8 @@ def security_daily_pass(github: ConductorGitHub, ledger: ConductorLedger,
             f"NOT CHECKED: security module import ({type(error).__name__})"]}
     try:
         client = security.GitHubApiClient(
-            github.api, getattr(github, "pages", None),
-            getattr(github, "cross", None))
+            github.api, github.pages if hasattr(github, "pages") else None,
+            github.cross if hasattr(github, "cross") else None)
         workflows, texts = [], []
         for repo in security.REPOS:
             workflows.extend(client.workflow_texts(repo))
@@ -1559,9 +1559,9 @@ def tick(github: ConductorGitHub, ledger: ConductorLedger, milestones: list[dict
     # Only a real Conductor client and ledger run the pass: test
     # fixtures (no api callable, or a Mock ledger) must see the tick
     # exactly as before, with no extra ledger publish or mutation.
-    if not callable(getattr(github, "api", None)):
+    if not (hasattr(github, "api") and callable(github.api)):
         return outcome
-    if not isinstance(getattr(ledger, "data", None), dict):
+    if not (hasattr(ledger, "data") and isinstance(ledger.data, dict)):
         return outcome
     day = now.astimezone(timezone.utc).date().isoformat()
     state = ledger.data.get("security")

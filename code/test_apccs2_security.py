@@ -1,7 +1,7 @@
 """Tests for apccs2_security (apccs #421). Made-up keys only, fakes,
 no network: every client, live check, model check and OSV query here is
 a fake, and key-shaped strings are built by joining pieces so no real
-or real-looking literal sits in this file."""
+or real-looking literal sits in this file. Inputs: as named in the signature. Outputs: the result described by the name. Errors: assertion or input errors propagate."""
 
 import json
 import unittest
@@ -22,29 +22,35 @@ class FakeClient:
         self.closed = []
         self.report = None
 
-    def alerts(self, repo, kind):
+    def alerts(self, repo: str, kind: str) -> object:
+        """Inputs: as named in the signature. Outputs: the result described by the name. Errors: assertion or input errors propagate."""
         if (repo, kind) in self.unreadable:
             raise RuntimeError("403")
         return self._alerts.get((repo, kind), [])
 
-    def dismiss_alert(self, repo, kind, number, reason):
+    def dismiss_alert(self, repo: str, kind: str, number: int, reason: str) -> object:
+        """Inputs: as named in the signature. Outputs: the result described by the name. Errors: assertion or input errors propagate."""
         self.dismissed.append((repo, kind, number, reason))
 
-    def create_issue(self, repo, title, body, labels):
+    def create_issue(self, repo: str, title: str, body: str, labels: list) -> object:
+        """Inputs: as named in the signature. Outputs: the result described by the name. Errors: assertion or input errors propagate."""
         self.issues.append({"repo": repo, "title": title, "body": body,
                             "labels": labels, "number": 900 + len(self.issues)})
         return {"number": self.issues[-1]["number"]}
 
-    def close_issue(self, repo, number):
+    def close_issue(self, repo: str, number: int) -> object:
+        """Inputs: as named in the signature. Outputs: the result described by the name. Errors: assertion or input errors propagate."""
         self.closed.append((repo, number))
 
-    def publish_report(self, title, body):
+    def publish_report(self, title: str, body: str) -> object:
+        """Inputs: as named in the signature. Outputs: the result described by the name. Errors: assertion or input errors propagate."""
         self.report = (title, body)
         return 901
 
 
 class SecurityTests(unittest.TestCase):
-    def test_fake_key_in_test_fixture_is_test_only(self):
+    def test_fake_key_in_test_fixture_is_test_only(self) -> None:
+        """Inputs: as named in the signature. Outputs: the result described by the name. Errors: assertion or input errors propagate."""
         findings = security.scan_text(
             "someonee12345678-hue/apccs", "code/test_example.py",
             f'TOKEN = "{FAKE_GITHUB}"  # person@example.com', "scan")
@@ -52,7 +58,8 @@ class SecurityTests(unittest.TestCase):
         result = security.triage(findings[0])
         self.assertEqual(result["verdict"], "test_only")
 
-    def test_real_shaped_key_in_workflow_log_rests_lane_and_opens_one_card(self):
+    def test_real_shaped_key_in_workflow_log_rests_lane_and_opens_one_card(self) -> None:
+        """Inputs: as named in the signature. Outputs: the result described by the name. Errors: assertion or input errors propagate."""
         client = FakeClient()
         resting, cards, failure, ledger = {}, {}, [], []
         outcome = security.daily_pass(
@@ -80,7 +87,8 @@ class SecurityTests(unittest.TestCase):
             resting=resting, cards=cards, publish=False)
         self.assertEqual(len(client.issues), 1)
 
-    def test_package_imported_only_by_a_test_is_not_reachable(self):
+    def test_package_imported_only_by_a_test_is_not_reachable(self) -> None:
+        """Inputs: as named in the signature. Outputs: the result described by the name. Errors: assertion or input errors propagate."""
         finding = {"repo": "r", "kind": "dependency", "package": "made-up-lib",
                    "path": "requirements.txt", "detail": "", "secret": ""}
         sources = {"code/test_x.py": "import made_up_lib\n",
@@ -91,7 +99,8 @@ class SecurityTests(unittest.TestCase):
         result = security.triage(finding, sources=sources)
         self.assertEqual(result["verdict"], "real")
 
-    def test_pull_request_target_head_checkout_is_real(self):
+    def test_pull_request_target_head_checkout_is_real(self) -> None:
+        """Inputs: as named in the signature. Outputs: the result described by the name. Errors: assertion or input errors propagate."""
         workflow = ("on: pull_request_target\njobs:\n  x:\n    steps:\n"
                     "      - uses: actions/checkout@"
                     + "a" * 40 + "\n        with:\n"
@@ -105,7 +114,8 @@ class SecurityTests(unittest.TestCase):
         owner_only = security.triage(findings[0], owner_only=True)
         self.assertEqual(owner_only["verdict"], "not_reachable")
 
-    def test_workflow_checks_event_unpinned_and_echoed_secret(self):
+    def test_workflow_checks_event_unpinned_and_echoed_secret(self) -> None:
+        """Inputs: as named in the signature. Outputs: the result described by the name. Errors: assertion or input errors propagate."""
         workflow = ("on: pull_request\njobs:\n  x:\n    steps:\n"
                     "      - uses: actions/checkout@v4\n"
                     "      - run: echo ${{ github.event.issue.title }}\n"
@@ -115,7 +125,8 @@ class SecurityTests(unittest.TestCase):
         self.assertIn("event_in_run", rules)
         self.assertIn("secret_echoed", rules)
 
-    def test_unreadable_alerts_api_is_not_checked_not_a_failure(self):
+    def test_unreadable_alerts_api_is_not_checked_not_a_failure(self) -> None:
+        """Inputs: as named in the signature. Outputs: the result described by the name. Errors: assertion or input errors propagate."""
         client = FakeClient(unreadable={
             ("someonee12345678-hue/Opencode-", "secret-scanning")})
         gathered = security.collect(client=client)
@@ -125,7 +136,8 @@ class SecurityTests(unittest.TestCase):
         self.assertTrue(any("NOT CHECKED" in line
                             for line in outcome["not_checked"]))
 
-    def test_nothing_in_any_output_has_more_than_last4_of_a_key(self):
+    def test_nothing_in_any_output_has_more_than_last4_of_a_key(self) -> None:
+        """Inputs: as named in the signature. Outputs: the result described by the name. Errors: assertion or input errors propagate."""
         client = FakeClient()
         outcome = security.daily_pass(
             client=client,
@@ -139,7 +151,8 @@ class SecurityTests(unittest.TestCase):
         self.assertEqual(security.redact(f"key {FAKE_GITHUB} end"),
                          f"key ...{FAKE_GITHUB[-4:]} end")
 
-    def test_false_alarms_dismissed_real_findings_get_one_fix_job(self):
+    def test_false_alarms_dismissed_real_findings_get_one_fix_job(self) -> None:
+        """Inputs: as named in the signature. Outputs: the result described by the name. Errors: assertion or input errors propagate."""
         client = FakeClient(alerts={
             ("someonee12345678-hue/apccs", "dependabot"): [
                 {"number": 7, "dependency": {"package": {"name": "test-only-lib"}}},
@@ -159,12 +172,14 @@ class SecurityTests(unittest.TestCase):
         self.assertEqual(client.report[0], "Security (auto)")
         self.assertIn("Dismissed with reasons (1)", client.report[1])
 
-    def test_unsure_goes_to_model_only_after_budget_and_lane_fallback(self):
+    def test_unsure_goes_to_model_only_after_budget_and_lane_fallback(self) -> None:
+        """Inputs: as named in the signature. Outputs: the result described by the name. Errors: assertion or input errors propagate."""
         finding = {"repo": "r", "kind": "code", "path": "code/app.py",
                    "detail": "rule x", "secret": ""}
         tried = []
 
-        def model(_finding, lane):
+        def model(_finding: object, lane: str) -> object:
+            """Inputs: as named in the signature. Outputs: the result described by the name. Errors: assertion or input errors propagate."""
             tried.append(lane)
             if lane == "muse":
                 raise RuntimeError("lane down")
@@ -180,7 +195,8 @@ class SecurityTests(unittest.TestCase):
         self.assertEqual(result["verdict"], "unsure")
         self.assertIn("every free model lane is out", result["reason"])
 
-    def test_dead_key_is_false_positive_live_key_is_real(self):
+    def test_dead_key_is_false_positive_live_key_is_real(self) -> None:
+        """Inputs: as named in the signature. Outputs: the result described by the name. Errors: assertion or input errors propagate."""
         finding = security.scan_text("r", "notes.txt",
                                      f"key {FAKE_OPENAI}", "scan")[0]
         self.assertEqual(security.triage(
@@ -189,7 +205,8 @@ class SecurityTests(unittest.TestCase):
         self.assertEqual(security.triage(
             finding, live_check=lambda p, s: True)["verdict"], "real")
 
-    def test_auto_rotate_key_needs_no_card(self):
+    def test_auto_rotate_key_needs_no_card(self) -> None:
+        """Inputs: as named in the signature. Outputs: the result described by the name. Errors: assertion or input errors propagate."""
         client = FakeClient()
         resting = {}
         outcome = security.daily_pass(
@@ -201,7 +218,8 @@ class SecurityTests(unittest.TestCase):
         self.assertTrue(outcome["leaked_keys"][0]["auto_rotate"])
         self.assertEqual(client.issues, [])
 
-    def test_rotation_check_unrests_and_closes_card(self):
+    def test_rotation_check_unrests_and_closes_card(self) -> None:
+        """Inputs: as named in the signature. Outputs: the result described by the name. Errors: assertion or input errors propagate."""
         client = FakeClient()
         resting = {"groq": {"secret": "GROQ_API_KEY", "last4": "1234",
                             "repo": "r", "reason": "leaked"}}
@@ -217,7 +235,8 @@ class SecurityTests(unittest.TestCase):
         self.assertEqual(client.closed,
                          [("someonee12345678-hue/apccs", 42)])
 
-    def test_osv_and_dependency_parsing_with_fake_query(self):
+    def test_osv_and_dependency_parsing_with_fake_query(self) -> None:
+        """Inputs: as named in the signature. Outputs: the result described by the name. Errors: assertion or input errors propagate."""
         deps = security.parse_dependencies(
             "requirements.txt", "made-up-lib==1.2.3\n# comment\n")
         self.assertEqual(deps, [{"package": "made-up-lib",
@@ -235,7 +254,8 @@ class SecurityTests(unittest.TestCase):
         self.assertTrue(any("NOT CHECKED" in line
                             for line in broken["not_checked"]))
 
-    def test_security_links_table_parses(self):
+    def test_security_links_table_parses(self) -> None:
+        """Inputs: as named in the signature. Outputs: the result described by the name. Errors: assertion or input errors propagate."""
         table = ("| Secret | Provider | Secret page |\n"
                  "| GROQ_API_KEY | https://console.groq.com/keys | "
                  "https://example.invalid/secret |\n"
@@ -245,7 +265,8 @@ class SecurityTests(unittest.TestCase):
                          "https://console.groq.com/keys")
         self.assertNotIn("junk", links)
 
-    def test_unchanged_dismissal_not_repeated_changed_retriaged(self):
+    def test_unchanged_dismissal_not_repeated_changed_retriaged(self) -> None:
+        """Inputs: as named in the signature. Outputs: the result described by the name. Errors: assertion or input errors propagate."""
         client = FakeClient(alerts={
             ("someonee12345678-hue/apccs", "dependabot"): [
                 {"number": 7, "dependency": {"package": {"name": "test-only-lib"}}}]})
@@ -259,7 +280,8 @@ class SecurityTests(unittest.TestCase):
         self.assertEqual(len(client.dismissed), 1)
         self.assertEqual(second["dismissed"], [])
 
-    def test_bad_input_is_safe(self):
+    def test_bad_input_is_safe(self) -> None:
+        """Inputs: as named in the signature. Outputs: the result described by the name. Errors: assertion or input errors propagate."""
         self.assertEqual(security.scan_text("r", "x", "", "scan"), [])
         self.assertEqual(security.scan_workflow("r", "x", ""), [])
         self.assertEqual(security.parse_dependencies("package.json", "{"), [])

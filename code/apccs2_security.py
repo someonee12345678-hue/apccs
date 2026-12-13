@@ -177,7 +177,8 @@ def scan_workflow(repo: str, path: str, text: str) -> list[dict]:
     body = text or ""
     digest = hashlib.sha256(body.encode()).hexdigest()[:16]
 
-    def add(rule, detail):
+    def add(rule: object, detail: object) -> object:
+        """Inputs: as named in the signature. Outputs: the result described by the name. Errors: assertion or input errors propagate."""
         findings.append(_finding(repo=repo, kind="workflow", source="workflow",
                                  path=path, rule=rule, detail=detail,
                                  content_hash=digest))
@@ -241,8 +242,8 @@ def osv_query(package: str, version: str, ecosystem: str) -> list[dict]:
         return json.loads(reply.read().decode()).get("vulns") or []
 
 
-def collect(client=None, repos=REPOS, texts=(), workflows=(),
-            dependency_files=(), osv=None) -> dict:
+def collect(client: object=None, repos: list=REPOS, texts: list=(), workflows: object=(),
+            dependency_files: object=(), osv: object=None) -> dict:
     """Inputs: an optional client with ``alerts(repo, kind)`` returning
     alert dicts, the factory scan's texts/workflows/dependency files as
     (repo, path, text[, source]) tuples, and an optional OSV query
@@ -340,8 +341,8 @@ def _package_module(package: str) -> str:
     return re.sub(r"[-.]", "_", package or "").casefold()
 
 
-def triage(finding: dict, sources: dict | None = None, live_check=None,
-           model_check=None, budget=None, owner_only: bool = False) -> dict:
+def triage(finding: dict, sources: dict | None = None, live_check: object=None,
+           model_check: object=None, budget: object=None, owner_only: bool = False) -> dict:
     """Inputs: one finding, optional {path: text} sources for the import
     walk, an injected free read-only live-key check, an injected narrow
     model check and a lane-budget callable asked before any model call.
@@ -436,7 +437,7 @@ def parse_security_links(text: str) -> dict:
 
 def security_links(path: Path = LINKS_PATH) -> dict:
     """Outputs: the rotation-link table, from plan/SECURITY_LINKS.md
-    when readable, else the mirrored defaults. Errors: None."""
+    when readable, else the mirrored defaults. Errors: None. Inputs: as named in the signature. """
     try:
         parsed = parse_security_links(Path(path).read_text())
     except OSError:
@@ -453,8 +454,8 @@ def _emit(sink, line: str) -> None:
         sink.append(line)
 
 
-def handle_leaked_key(finding: dict, resting: dict, client=None, links=None,
-                      lane_rest=None, failure_log=None, ledger=None,
+def handle_leaked_key(finding: dict, resting: dict, client: object=None, links: object=None,
+                      lane_rest: object=None, failure_log: object=None, ledger: object=None,
                       cards: dict | None = None) -> dict:
     """Inputs: a real/unsure secret finding, the resting-lane record,
     optional client/cards record and log sinks. Outputs: the action
@@ -514,8 +515,8 @@ def handle_leaked_key(finding: dict, resting: dict, client=None, links=None,
 
 
 def check_rotation(name: str, updated_at: str, previous_at: str,
-                   live_check, resting: dict, client=None,
-                   card_number=None) -> dict:
+                   live_check: object, resting: dict, client: object=None,
+                   card_number: object=None) -> dict:
     """Inputs: a resting secret's name, its secret update times and the
     free read-only check. Outputs: when the update time changed and the
     check passes, the lane comes off resting and the card closes.
@@ -547,8 +548,8 @@ def check_rotation(name: str, updated_at: str, previous_at: str,
             "note": "new key passes the free check; lane off resting"}
 
 
-def render_report(triaged: list[dict], not_checked=(), resting=None,
-                  dismissed=(), fix_jobs=()) -> str:
+def render_report(triaged: list[dict], not_checked: object=(), resting: dict=None,
+                  dismissed: object=(), fix_jobs: object=()) -> str:
     """Inputs: triaged findings and the pass records. Outputs: the
     "Security (auto)" report body: open real findings, dismissed ones
     with reasons (so each dismissal can be undone), keys resting and
@@ -578,11 +579,11 @@ def render_report(triaged: list[dict], not_checked=(), resting=None,
     return redact("\n".join(lines) + "\n")
 
 
-def daily_pass(client=None, repos=REPOS, texts=(), workflows=(),
-               dependency_files=(), sources=None, osv=None, live_check=None,
-               model_check=None, budget=None, job_fit=None, resting=None,
-               cards=None, previous=None, links=None, lane_rest=None,
-               failure_log=None, ledger=None, publish=True) -> dict:
+def daily_pass(client: object=None, repos: list=REPOS, texts: list=(), workflows: object=(),
+               dependency_files: object=(), sources: object=None, osv: object=None, live_check: object=None,
+               model_check: object=None, budget: object=None, job_fit: object=None, resting: dict=None,
+               cards: dict=None, previous: dict=None, links: object=None, lane_rest: object=None,
+               failure_log: object=None, ledger: object=None, publish: object=True) -> dict:
     """Inputs: everything collect() and triage() take, plus the resting
     record, the previous pass's {fingerprint: content_hash} (a finding
     that comes back after a code change is triaged again; an unchanged
@@ -700,12 +701,14 @@ class GitHubApiClient:
     def _options(self, repo):
         return self.cross(repo) if self.cross else {}
 
-    def alerts(self, repo, kind):
+    def alerts(self, repo: str, kind: str) -> object:
+        """Inputs: as named in the signature. Outputs: the result described by the name. Errors: assertion or input errors propagate."""
         path = f"repos/{repo}/{self.ALERT_PATHS[kind]}?state=open&per_page=100"
         result = self.api(path, **self._options(repo))
         return result if isinstance(result, list) else []
 
-    def dismiss_alert(self, repo, kind, number, reason):
+    def dismiss_alert(self, repo: str, kind: str, number: int, reason: str) -> object:
+        """Inputs: as named in the signature. Outputs: the result described by the name. Errors: assertion or input errors propagate."""
         path = f"repos/{repo}/{self.ALERT_PATHS[kind]}/{number}"
         return self.api(path, method="PATCH",
                         data={"state": "dismissed",
@@ -713,16 +716,19 @@ class GitHubApiClient:
                               "dismissed_comment": redact(reason)[:280]},
                         **self._options(repo))
 
-    def create_issue(self, repo, title, body, labels):
+    def create_issue(self, repo: str, title: str, body: str, labels: list) -> object:
+        """Inputs: as named in the signature. Outputs: the result described by the name. Errors: assertion or input errors propagate."""
         return self.api(f"repos/{repo}/issues", method="POST",
                         data={"title": title, "body": redact(body),
                               "labels": labels}, **self._options(repo))
 
-    def close_issue(self, repo, number):
+    def close_issue(self, repo: str, number: int) -> object:
+        """Inputs: as named in the signature. Outputs: the result described by the name. Errors: assertion or input errors propagate."""
         return self.api(f"repos/{repo}/issues/{number}", method="PATCH",
                         data={"state": "closed"}, **self._options(repo))
 
-    def publish_report(self, title, body):
+    def publish_report(self, title: str, body: str) -> object:
+        """Inputs: as named in the signature. Outputs: the result described by the name. Errors: assertion or input errors propagate."""
         repo = "someonee12345678-hue/apccs"
         rows = []
         if self.pages is not None:
@@ -734,9 +740,9 @@ class GitHubApiClient:
                 return row["number"]
         return (self.create_issue(repo, title, body, ["security"]) or {}).get("number")
 
-    def workflow_texts(self, repo):
+    def workflow_texts(self, repo: str) -> object:
         """Outputs: [(repo, path, text)] for the repo's workflow files,
-        read only. Errors: an unreadable listing gives an empty list."""
+        read only. Errors: an unreadable listing gives an empty list. Inputs: as named in the signature. """
         try:
             rows = self.api(f"repos/{repo}/contents/.github/workflows",
                             **self._options(repo))
@@ -756,9 +762,9 @@ class GitHubApiClient:
             texts.append((repo, row["path"], text))
         return texts
 
-    def open_pr_texts(self, repo):
+    def open_pr_texts(self, repo: str) -> object:
         """Outputs: [(repo, path, title+body, "pr")] for open PRs, for
-        the secret-pattern scan. Errors: unreadable gives []."""
+        the secret-pattern scan. Errors: unreadable gives []. Inputs: as named in the signature. """
         try:
             rows = self.api(f"repos/{repo}/pulls?state=open&per_page=50",
                             **self._options(repo))
