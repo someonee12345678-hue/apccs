@@ -422,3 +422,52 @@ def record_repair_output(context: ContextLedger, task: int|str, lane: str, dispa
     Errors: Invalid usage or persistence errors.
     """
     return context.finish(str(task), lane, dispatch, outputs, tokens, baseline, handoff, folder)
+
+
+# --- Audit trail (apccs #423, appended block only) ---------------------------
+# The fix-it loop stamps the issues it opens with the bot marker, so the
+# audit classifier can tell its work from the Owner's. Bare trigger
+# comments ("/oc") and suggestion bodies are left exactly as they were.
+
+def _fixit_audit_body(body: object) -> object:
+    """Inputs: an issue body about to be written.
+    Outputs: the body with the fix-it bot marker appended, or unchanged
+    when the audit module is unavailable."""
+    if not isinstance(body, str) or not body.strip():
+        return body
+    try:
+        import apccs2_audit
+        return apccs2_audit.with_marker(body, "fixit",
+                                        apccs2_audit.run_url_from_env())
+    except Exception:
+        return body
+
+
+class _FixitAuditGitHub:
+    """Proxy stamping issue-creation bodies; every other call passes
+    through untouched."""
+
+    def __init__(self, github):
+        self._github = github
+
+    def __getattr__(self, name):
+        return getattr(self._github, name)
+
+    def api(self, path, *args, **kwargs):
+        method = str(kwargs.get("method") or "GET").upper()
+        data = kwargs.get("data")
+        if method == "POST" and str(path).rstrip("/").endswith("/issues") \
+                and isinstance(data, dict) and isinstance(data.get("body"), str):
+            kwargs = {**kwargs,
+                      "data": {**data, "body": _fixit_audit_body(data["body"])}}
+        return self._github.api(path, *args, **kwargs)
+
+
+_before_audit_queue_opencode = queue_opencode
+
+
+def queue_opencode(github: legacy.GitHub, item: dict) -> str:
+    """Inputs: GitHub writer and pinned public failure.
+    Outputs: OpenCode task issue URL, its body carrying the fix-it bot
+    marker. Errors: GitHub write failures propagate."""
+    return _before_audit_queue_opencode(_FixitAuditGitHub(github), item)

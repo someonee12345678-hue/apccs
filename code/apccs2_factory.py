@@ -661,3 +661,36 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+
+
+# --- Audit trail (apccs #423, appended block only) ---------------------------
+# Factory repair lanes are told to stamp any commit they make with the bot
+# trailer and any PR/comment with the HTML marker, so the audit classifier
+# can tell factory repair work from the Owner's.
+
+def factory_marker() -> dict:
+    """Inputs: the Actions environment.
+    Outputs: the factory-repair marker dict from apccs2_audit, or the
+    plain trailer/comment pair when that module is unavailable."""
+    try:
+        import apccs2_audit
+        return apccs2_audit.marker("factory-repair",
+                                   apccs2_audit.run_url_from_env())
+    except Exception:
+        return {"lane": "factory-repair", "run_url": "",
+                "trailer": "Bot: factory-repair",
+                "comment": "<!-- bot: factory-repair -->"}
+
+
+_before_audit_repair_prompt = repair_prompt
+
+
+def repair_prompt(task: str, verdict: Verdict, resume: bool) -> str:
+    """Inputs: original task text, failing verdict, whether the session
+    is resumed. Outputs: the repair prompt plus the audit-marker rule.
+    Errors: none."""
+    stamp = factory_marker()
+    return (_before_audit_repair_prompt(task, verdict, resume)
+            + "\n\nAudit trail: end every commit message with the trailer "
+            f"`{stamp['trailer']}` and put `{stamp['comment']}` in every "
+              "pull-request body or comment you write.")
