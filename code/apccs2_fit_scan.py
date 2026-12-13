@@ -354,3 +354,52 @@ def update(client: object, issues: list, title: str, body: str) -> None:
         else:
             body += "\n\n## Job costs\n\nMeasurements unavailable. Previous routing flags retained."
     _update_fit_issue(client, issues, title, body)
+
+
+# --- Owner approval label (appended 2026-12-13, Owner's request in chat)
+# A job held only because it touches owner-only files, names another repository,
+# or was scored or classified as a poor fit can still go to Codex when the Owner
+# puts the owner-approved label on it. The label counts only when the issue's
+# events show the Owner's own account added it, with no app acting for them.
+# Lane, network, secret, tool, harness and context gaps are never waived.
+OWNER_APPROVED = "owner-approved"
+OWNER_WAIVABLE = {"protected", "rule", "skill", "score"}
+
+
+def approved_by_owner(client: object, number: int) -> bool:
+    """Inputs: client, number. Outputs: True when the newest owner-approved
+    label event on the issue is the Owner adding it by hand.
+    Errors: None; unreadable events count as not approved."""
+    try:
+        events = client.pages(f"{HOME}/issues/{number}/events")
+    except GitHubError:
+        return False
+    latest = None
+    for event in events:
+        if (event.get("event") in {"labeled", "unlabeled"}
+                and (event.get("label") or {}).get("name") == OWNER_APPROVED):
+            latest = event
+    return bool(latest and latest.get("event") == "labeled"
+                and (latest.get("actor") or {}).get("login") == OWNER
+                and not latest.get("performed_via_github_app"))
+
+
+_verdict_before_owner_label = verdict
+
+
+def verdict(client: object, issue: dict, worker: str, comments: list) -> tuple:
+    """Inputs: client, issue, worker, comments. Outputs: Task requirements and
+    the worker decision, READY on Codex when the Owner approved the job and
+    every gap is one the Owner can waive.
+    Errors: Invalid inputs or unavailable GitHub data."""
+    needs, result = _verdict_before_owner_label(client, issue, worker, comments)
+    if (worker != "codex" or result["verdict"] == "READY"
+            or OWNER_APPROVED not in labels(issue)):
+        return needs, result
+    if any(item["kind"] not in OWNER_WAIVABLE for item in result["missing"]):
+        return needs, result
+    if not approved_by_owner(client, issue["number"]):
+        return needs, result
+    waived = ", ".join(item["need"] for item in result["missing"])
+    line = f"Fit check: ready on codex. The Owner approved this job ({waived})."
+    return needs, dict(result, verdict="READY", missing=[], line=line)
