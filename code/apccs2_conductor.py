@@ -1178,146 +1178,6 @@ def tick(github: ConductorGitHub, ledger: ConductorLedger, milestones: list[dict
     return _before_fit_tick(github, ledger, milestones, now, profile, settings)
 
 
-
-# --- Audit trail (apccs #423, appended block only) ---------------------------
-# The Conductor stamps its own comments/issues with the bot marker and,
-# after each hourly tick, collects the audit trail and edits the single
-# "Audit trail (auto)" report issue in place. Collection runs only inside
-# GitHub Actions (or when APCCS_AUDIT_FILE names the audit file, which the
-# workflow keeps between runs with actions/cache or as a run artifact;
-# never committed to main). An audit failure is recorded in the tick
-# outcome and never crashes the tick. Nothing here touches request_revert.
-
-def _audit_run_url() -> str:
-    """Inputs: the Actions environment. Outputs: this run's URL or ""."""
-    try:
-        import apccs2_audit
-        return apccs2_audit.run_url_from_env()
-    except Exception:
-        return ""
-
-
-def audit_comment_body(body: object, lane: str = "conductor") -> object:
-    """Inputs: a comment/issue body about to be written.
-    Outputs: the body with the bot marker appended. Ledger bodies (parsed
-    back by ConductorLedger), bare trigger comments like "/oc" and
-    non-text bodies are returned unchanged. Errors: none; failures return the body unchanged."""
-    if os.environ.get("GITHUB_ACTIONS") != "true" \
-            and not os.environ.get("APCCS_AUDIT_FILE"):
-        return body
-    if not isinstance(body, str) or not body.strip() or body.strip().startswith("/"):
-        return body
-    if MARKER.strip() in body:
-        return body
-    try:
-        import apccs2_audit
-        return apccs2_audit.with_marker(body, lane, _audit_run_url())
-    except Exception:
-        return body
-
-
-_before_audit_api = ConductorGitHub.api
-
-
-def _audit_api(self, path, *args, **kwargs):
-    """Inputs: a Conductor GitHub API call.
-    Outputs: the call's result, with the bot marker stamped into any
-    comment or issue body it writes. Errors: the call's own errors."""
-    method = str(kwargs.get("method") or (args[0] if args else "GET")).upper()
-    data = kwargs.get("data")
-    if method in ("POST", "PATCH") and isinstance(data, dict) \
-            and isinstance(data.get("body"), str) \
-            and ("/comments" in str(path) or str(path).rstrip("/").endswith("/issues")
-                 or "/issues/" in str(path)):
-        kwargs = {**kwargs, "data": {**data, "body": audit_comment_body(data["body"])}}
-    return _before_audit_api(self, path, *args, **kwargs)
-
-
-ConductorGitHub.api = _audit_api
-
-
-class _AuditClient:
-    """Adapter: apccs2_audit's get/post/patch over the Conductor's own
-    authenticated api(), with cross-repository reads on the cross token."""
-
-    def __init__(self, github: ConductorGitHub):
-        self.github = github
-
-    def _options(self, path: str) -> dict:
-        match = re.match(r"repos/([\w.-]+/[\w.-]+)(?:/|$)", path)
-        return self.github.cross(match[1]) if match else {}
-
-    def get(self, path: str) -> object:
-        """Inputs: get arguments. Outputs: the get result. Errors: AuditError/client failures propagate."""
-        return self.github.api(path, **self._options(path))
-
-    def post(self, path: str, data: dict) -> object:
-        """Inputs: post arguments. Outputs: the post result. Errors: AuditError/client failures propagate."""
-        return self.github.api(path, method="POST", data=data, **self._options(path))
-
-    def patch(self, path: str, data: dict) -> object:
-        """Inputs: patch arguments. Outputs: the patch result. Errors: AuditError/client failures propagate."""
-        return self.github.api(path, method="PATCH", data=data, **self._options(path))
-
-
-def audit_pass(github: ConductorGitHub) -> dict:
-    """Inputs: the Conductor's GitHub client.
-    Outputs: {"added", "total", "report"} for one collect + report pass
-    over apccs, Opencode- and Workflows, or {"skipped": reason} outside
-    Actions with no APCCS_AUDIT_FILE. Errors: recorded by the caller."""
-    audit_file = os.environ.get("APCCS_AUDIT_FILE", "")
-    if not audit_file:
-        if os.environ.get("GITHUB_ACTIONS") != "true":
-            return {"skipped": "not in GitHub Actions and APCCS_AUDIT_FILE unset"}
-        audit_file = str(Path(os.environ.get("RUNNER_TEMP", ".")) / "apccs-audit.jsonl")
-    import apccs2_audit
-    client = _AuditClient(github)
-    result = apccs2_audit.collect_and_append(client, audit_file)
-    events = apccs2_audit.load_events(audit_file)
-    traces = {}
-    for row in events:
-        if row.get("kind") == "merge" and str(row.get("tests") or "").startswith(
-                ("red", "missing", "pending")):
-            try:
-                traces[row["id"]] = apccs2_audit.render_trace(
-                    apccs2_audit.fetch_trace(client, row["repo"], row["number"]))
-            except Exception:
-                pass  # the report falls back to the trace command line
-    report = apccs2_audit.upsert_report_issue(
-        client, HOME_REPO, apccs2_audit.render_report(events, traces),
-        lane="conductor", run_url=_audit_run_url())
-    return {**result, "report": report}
-
-
-_before_audit_tick = tick
-
-
-def tick(github: ConductorGitHub, ledger: ConductorLedger, milestones: list[dict],
-         now: datetime, profile: str = "owner",
-         settings: dict | None = None) -> dict:
-    """Inputs: GitHub state, ledger, ordered milestones, time and profile.
-    Outputs: the Conductor decision, plus the audit pass outcome under
-    "audit" when the tick was not paused. Audit failures are recorded,
-    never raised into the tick. Errors: wrapped tick errors propagate; audit failures are recorded."""
-    outcome = _before_audit_tick(github, ledger, milestones, now, profile, settings)
-    if outcome.get("paused"):
-        return outcome
-    try:
-        api = github.api
-    except AttributeError:
-        return outcome
-    if not callable(api):
-        return outcome
-    if os.environ.get("GITHUB_ACTIONS") != "true" \
-            and not os.environ.get("APCCS_AUDIT_FILE"):
-        return outcome
-    try:
-        outcome["audit"] = audit_pass(github)
-    except Exception as error:  # audit must never break the tick
-        outcome["audit"] = {"error": type(error).__name__}
-    return outcome
-
-
 # Instant pickup (apccs #417, appended 2026-12-12): event-driven Codex
 # dispatch, stall cards with one notification each, and Muse as an automatic
 # lane when the Codex lane reads out. Existing behaviour above is unchanged;
@@ -1628,4 +1488,283 @@ def tick(github: ConductorGitHub, ledger: ConductorLedger, milestones: list[dict
         changed = True
     if changed:
         ledger.publish()
+    return outcome
+
+
+# --- Tool permissions daily drift check (apccs #422, appended block) ---
+# Once a day the Conductor tick runs apccs2_tool_rules.drift(): each
+# lane's live config (Opencode- opencode.json, Workflows codex-ci.yml,
+# the phone bot-access.json when readable) is read through the contents
+# API with the read token this client already has, and every tool whose
+# live setting is looser than factory/tool_rules.json becomes one row in
+# the "Failure log (auto)" issue (#398), or one Conductor ledger line
+# when that issue is not there. The import is lazy and every failure is
+# recorded as NOT CHECKED, so this hook can never crash the tick (for
+# example when a sparse checkout does not carry the new files yet).
+import base64 as _tool_rules_b64
+
+_before_tool_rules_tick = tick
+
+
+def _tool_rules_fetch(github: ConductorGitHub) -> Callable:
+    """Inputs: the Conductor GitHub client. Outputs: fetch(repo, path)
+    returning file text or None, through the contents API with this
+    client's existing read/cross token. Errors: none; unreadable files
+    fetch as None and drift() records them NOT CHECKED."""
+    def fetch(repo: str, path: str) -> str | None:
+        """Inputs: as named in the signature. Outputs: the result described by the name. Errors: assertion or input errors propagate."""
+        try:
+            options = github.cross(repo) if hasattr(github, "cross") else {}
+            payload = github.api(f"repos/{repo}/contents/{path}", **options)
+            return _tool_rules_b64.b64decode(
+                payload["content"]).decode("utf-8")
+        except Exception:
+            return None
+    return fetch
+
+
+def _tool_rules_publish(github: ConductorGitHub, ledger: ConductorLedger,
+                        rows: list[dict], day: str) -> list[str]:
+    """Inputs: client, ledger, drift rows, the UTC day. Outputs: the
+    lines published. Each looser live setting is one row in the
+    "Failure log (auto)" issue naming lane, tool, live value and rule
+    value; without that issue it is one Conductor ledger line. A row
+    already reported today is never repeated.
+    Errors: none; a failed comment falls back to the ledger line."""
+    state = ledger.data.get("tool_rules")
+    if not isinstance(state, dict):
+        state = {}
+        ledger.data["tool_rules"] = state
+    reported = state.get("reported")
+    if not isinstance(reported, dict):
+        reported = {}
+        state["reported"] = reported
+    fresh = [row for row in rows
+             if reported.get(f"{row['lane']}:{row['tool']}") != day]
+    if not fresh:
+        return []
+    failure_log = None
+    try:
+        for row in issue_rows(github, HOME_REPO, "state=open"):
+            if str(row.get("title", "")).startswith("Failure log (auto)"):
+                failure_log = row["number"]
+                break
+    except Exception:
+        failure_log = None
+    lines = []
+    for row in fresh:
+        line = row["line"]
+        published = False
+        if failure_log is not None:
+            try:
+                github.api(f"{HOME}/issues/{failure_log}/comments",
+                           method="POST", data={"body": line})
+                published = True
+            except Exception:
+                published = False
+        if not published:
+            state.setdefault("lines", []).append(line)
+        reported[f"{row['lane']}:{row['tool']}"] = day
+        lines.append(line)
+    return lines
+
+
+def tool_rules_daily_pass(github: ConductorGitHub,
+                          ledger: ConductorLedger,
+                          now: datetime) -> dict:
+    """Inputs: the Conductor GitHub client, ledger and time.
+    Outputs: the drift pass record, or a NOT CHECKED record.
+    Errors: none; failures are recorded, never raised into the tick."""
+    try:
+        import apccs2_tool_rules as tool_rules
+    except Exception as error:
+        return {"not_checked": [
+            f"NOT CHECKED: tool rules module import "
+            f"({type(error).__name__})"]}
+    try:
+        rows = tool_rules.drift(fetch=_tool_rules_fetch(github))
+        day = now.astimezone(timezone.utc).date().isoformat()
+        drift_rows = [row for row in rows if row["kind"] == "drift"]
+        lines = _tool_rules_publish(github, ledger, drift_rows, day)
+        state = ledger.data.get("tool_rules")
+        if not isinstance(state, dict):
+            state = {}
+            ledger.data["tool_rules"] = state
+        state["last_not_checked"] = [row["line"] for row in rows
+                                     if row["kind"] == "not_checked"]
+        return {"drift": len(drift_rows), "published": lines,
+                "not_checked": state["last_not_checked"]}
+    except Exception as error:
+        return {"not_checked": [
+            f"NOT CHECKED: tool rules drift pass "
+            f"({type(error).__name__})"]}
+
+
+def tick(github: ConductorGitHub, ledger: ConductorLedger,
+         milestones: list[dict], now: datetime,
+         profile: str = "owner",
+         settings: dict | None = None) -> dict:
+    """Inputs: GitHub state, ledger, ordered milestones, time and
+    profile. Outputs: the previous tick outcome, plus the once-a-day
+    tool-rules drift record under "tool_rules" on the first tick of
+    each UTC day. Errors: invalid inputs and failed ledger writes
+    propagate from the previous tick; the drift pass itself never
+    raises."""
+    outcome = _before_tool_rules_tick(github, ledger, milestones, now,
+                                      profile, settings)
+    if outcome.get("paused"):
+        return outcome
+    # Only a real Conductor client and ledger run the pass: test
+    # fixtures (no api callable, or a Mock ledger) must see the tick
+    # exactly as before, with no extra ledger publish or mutation.
+    if not (hasattr(github, "api") and callable(github.api)):
+        return outcome
+    if not (hasattr(ledger, "data") and isinstance(ledger.data, dict)):
+        return outcome
+    day = now.astimezone(timezone.utc).date().isoformat()
+    state = ledger.data.get("tool_rules")
+    if not isinstance(state, dict):
+        state = {}
+        ledger.data["tool_rules"] = state
+    if state.get("last_day") == day:
+        return outcome
+    state["last_day"] = day
+    outcome["tool_rules"] = tool_rules_daily_pass(github, ledger, now)
+    ledger.publish()
+    return outcome
+
+
+# --- Audit trail (apccs #423, appended block only) ---------------------------
+# The Conductor stamps its own comments/issues with the bot marker and,
+# after each hourly tick, collects the audit trail and edits the single
+# "Audit trail (auto)" report issue in place. Collection runs only inside
+# GitHub Actions (or when APCCS_AUDIT_FILE names the audit file, which the
+# workflow keeps between runs with actions/cache or as a run artifact;
+# never committed to main). An audit failure is recorded in the tick
+# outcome and never crashes the tick. Nothing here touches request_revert.
+
+def _audit_run_url() -> str:
+    """Inputs: the Actions environment. Outputs: this run's URL or ""."""
+    try:
+        import apccs2_audit
+        return apccs2_audit.run_url_from_env()
+    except Exception:
+        return ""
+
+
+def audit_comment_body(body: object, lane: str = "conductor") -> object:
+    """Inputs: a comment/issue body about to be written.
+    Outputs: the body with the bot marker appended. Ledger bodies (parsed
+    back by ConductorLedger), bare trigger comments like "/oc" and
+    non-text bodies are returned unchanged. Errors: none; failures return the body unchanged."""
+    if os.environ.get("GITHUB_ACTIONS") != "true" \
+            and not os.environ.get("APCCS_AUDIT_FILE"):
+        return body
+    if not isinstance(body, str) or not body.strip() or body.strip().startswith("/"):
+        return body
+    if MARKER.strip() in body:
+        return body
+    try:
+        import apccs2_audit
+        return apccs2_audit.with_marker(body, lane, _audit_run_url())
+    except Exception:
+        return body
+
+
+_before_audit_api = ConductorGitHub.api
+
+
+def _audit_api(self, path, *args, **kwargs):
+    """Inputs: a Conductor GitHub API call.
+    Outputs: the call's result, with the bot marker stamped into any
+    comment or issue body it writes. Errors: the call's own errors."""
+    method = str(kwargs.get("method") or (args[0] if args else "GET")).upper()
+    data = kwargs.get("data")
+    if method in ("POST", "PATCH") and isinstance(data, dict) \
+            and isinstance(data.get("body"), str) \
+            and ("/comments" in str(path) or str(path).rstrip("/").endswith("/issues")
+                 or "/issues/" in str(path)):
+        kwargs = {**kwargs, "data": {**data, "body": audit_comment_body(data["body"])}}
+    return _before_audit_api(self, path, *args, **kwargs)
+
+
+ConductorGitHub.api = _audit_api
+
+
+class _AuditClient:
+    """Adapter: apccs2_audit's get/post/patch over the Conductor's own
+    authenticated api(), with cross-repository reads on the cross token."""
+
+    def __init__(self, github: ConductorGitHub):
+        self.github = github
+
+    def _options(self, path: str) -> dict:
+        match = re.match(r"repos/([\w.-]+/[\w.-]+)(?:/|$)", path)
+        return self.github.cross(match[1]) if match else {}
+
+    def get(self, path: str) -> object:
+        """Inputs: get arguments. Outputs: the get result. Errors: AuditError/client failures propagate."""
+        return self.github.api(path, **self._options(path))
+
+    def post(self, path: str, data: dict) -> object:
+        """Inputs: post arguments. Outputs: the post result. Errors: AuditError/client failures propagate."""
+        return self.github.api(path, method="POST", data=data, **self._options(path))
+
+    def patch(self, path: str, data: dict) -> object:
+        """Inputs: patch arguments. Outputs: the patch result. Errors: AuditError/client failures propagate."""
+        return self.github.api(path, method="PATCH", data=data, **self._options(path))
+
+
+def audit_pass(github: ConductorGitHub) -> dict:
+    """Inputs: the Conductor's GitHub client.
+    Outputs: {"added", "total", "report"} for one collect + report pass
+    over apccs, Opencode- and Workflows, or {"skipped": reason} outside
+    Actions with no APCCS_AUDIT_FILE. Errors: recorded by the caller."""
+    audit_file = os.environ.get("APCCS_AUDIT_FILE", "")
+    if not audit_file:
+        if os.environ.get("GITHUB_ACTIONS") != "true":
+            return {"skipped": "not in GitHub Actions and APCCS_AUDIT_FILE unset"}
+        audit_file = str(Path(os.environ.get("RUNNER_TEMP", ".")) / "apccs-audit.jsonl")
+    import apccs2_audit
+    client = _AuditClient(github)
+    result = apccs2_audit.collect_and_append(client, audit_file)
+    events = apccs2_audit.load_events(audit_file)
+    traces = {}
+    for row in events:
+        if row.get("kind") == "merge" and str(row.get("tests") or "").startswith(
+                ("red", "missing", "pending")):
+            try:
+                traces[row["id"]] = apccs2_audit.render_trace(
+                    apccs2_audit.fetch_trace(client, row["repo"], row["number"]))
+            except Exception:
+                pass  # the report falls back to the trace command line
+    report = apccs2_audit.upsert_report_issue(
+        client, HOME_REPO, apccs2_audit.render_report(events, traces),
+        lane="conductor", run_url=_audit_run_url())
+    return {**result, "report": report}
+
+
+_before_audit_tick = tick
+
+
+def tick(github: ConductorGitHub, ledger: ConductorLedger, milestones: list[dict],
+         now: datetime, profile: str = "owner",
+         settings: dict | None = None) -> dict:
+    """Inputs: GitHub state, ledger, ordered milestones, time and profile.
+    Outputs: the Conductor decision, plus the audit pass outcome under
+    "audit" when the tick was not paused. Audit failures are recorded,
+    never raised into the tick. Errors: wrapped tick errors propagate; audit failures are recorded."""
+    outcome = _before_audit_tick(github, ledger, milestones, now, profile, settings)
+    if outcome.get("paused"):
+        return outcome
+    if profile != "owner" or not isinstance(github, _fit_client) \
+            or not isinstance(ledger, ConductorLedger):
+        return outcome
+    if os.environ.get("GITHUB_ACTIONS") != "true" \
+            and not os.environ.get("APCCS_AUDIT_FILE"):
+        return outcome
+    try:
+        outcome["audit"] = audit_pass(github)
+    except Exception as error:  # audit must never break the tick
+        outcome["audit"] = {"error": type(error).__name__}
     return outcome
