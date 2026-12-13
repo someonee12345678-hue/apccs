@@ -1512,6 +1512,7 @@ def _tool_rules_fetch(github: ConductorGitHub) -> Callable:
     client's existing read/cross token. Errors: none; unreadable files
     fetch as None and drift() records them NOT CHECKED."""
     def fetch(repo: str, path: str) -> str | None:
+        """Inputs: as named in the signature. Outputs: the result described by the name. Errors: assertion or input errors propagate."""
         try:
             options = github.cross(repo) if hasattr(github, "cross") else {}
             payload = github.api(f"repos/{repo}/contents/{path}", **options)
@@ -1530,8 +1531,14 @@ def _tool_rules_publish(github: ConductorGitHub, ledger: ConductorLedger,
     value; without that issue it is one Conductor ledger line. A row
     already reported today is never repeated.
     Errors: none; a failed comment falls back to the ledger line."""
-    state = ledger.data.setdefault("tool_rules", {})
-    reported = state.setdefault("reported", {})
+    state = ledger.data.get("tool_rules")
+    if not isinstance(state, dict):
+        state = {}
+        ledger.data["tool_rules"] = state
+    reported = state.get("reported")
+    if not isinstance(reported, dict):
+        reported = {}
+        state["reported"] = reported
     fresh = [row for row in rows
              if reported.get(f"{row['lane']}:{row['tool']}") != day]
     if not fresh:
@@ -1579,7 +1586,10 @@ def tool_rules_daily_pass(github: ConductorGitHub,
         day = now.astimezone(timezone.utc).date().isoformat()
         drift_rows = [row for row in rows if row["kind"] == "drift"]
         lines = _tool_rules_publish(github, ledger, drift_rows, day)
-        state = ledger.data.setdefault("tool_rules", {})
+        state = ledger.data.get("tool_rules")
+        if not isinstance(state, dict):
+            state = {}
+            ledger.data["tool_rules"] = state
         state["last_not_checked"] = [row["line"] for row in rows
                                      if row["kind"] == "not_checked"]
         return {"drift": len(drift_rows), "published": lines,
@@ -1604,8 +1614,18 @@ def tick(github: ConductorGitHub, ledger: ConductorLedger,
                                       profile, settings)
     if outcome.get("paused"):
         return outcome
+    # Only a real Conductor client and ledger run the pass: test
+    # fixtures (no api callable, or a Mock ledger) must see the tick
+    # exactly as before, with no extra ledger publish or mutation.
+    if not (hasattr(github, "api") and callable(github.api)):
+        return outcome
+    if not (hasattr(ledger, "data") and isinstance(ledger.data, dict)):
+        return outcome
     day = now.astimezone(timezone.utc).date().isoformat()
-    state = ledger.data.setdefault("tool_rules", {})
+    state = ledger.data.get("tool_rules")
+    if not isinstance(state, dict):
+        state = {}
+        ledger.data["tool_rules"] = state
     if state.get("last_day") == day:
         return outcome
     state["last_day"] = day

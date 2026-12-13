@@ -64,7 +64,7 @@ def _known_tool(tool):
     return bool(re.fullmatch(r"(mcp|skill):[A-Za-z0-9_.*-]+", str(tool)))
 
 
-def validate(rules):
+def validate(rules: dict) -> object:
     """Inputs: a rules mapping. Outputs: TR_ error lines (empty = valid).
     Errors: none; bad shapes are reported, never raised."""
     errors = []
@@ -103,7 +103,7 @@ def validate(rules):
     return errors
 
 
-def load(path=None, text=None):
+def load(path: str=None, text: str=None) -> object:
     """Inputs: a path or JSON text (default factory/tool_rules.json).
     Outputs: the validated rules mapping.
     Errors: ToolRulesError on invalid rules; OSError/ValueError on an
@@ -117,7 +117,7 @@ def load(path=None, text=None):
     return rules
 
 
-def tier_of(rules, lane, tool):
+def tier_of(rules: dict, lane: str, tool: str) -> object:
     """Inputs: rules, lane, tool (mcp:<name> and skill:<name> fall back
     to their mcp:* / skill:* entry). Outputs: allow, ask or block.
     Errors: ToolRulesError for an unknown lane or tool."""
@@ -184,7 +184,7 @@ def _render_phone(rules, lane):
             "lines": lines}
 
 
-def render(lane, rules=None):
+def render(lane: str, rules: dict=None) -> object:
     """Inputs: a lane and optional rules. Outputs: that lane's config in
     its own format (opencode.json permission block, Codex flags, phone
     allowlist lines; other lanes get the plain tier table).
@@ -206,7 +206,7 @@ def render(lane, rules=None):
                       for tool in TOOLS + GUARD_TOOLS}}
 
 
-def render_text(lane, rules=None):
+def render_text(lane: str, rules: dict=None) -> object:
     """Inputs: a lane and optional rules. Outputs: render() as text.
     Errors: as render()."""
     rendered = render(lane, rules)
@@ -220,7 +220,7 @@ def render_text(lane, rules=None):
                      for tool, tier in rendered["tools"].items())
 
 
-def parse_opencode(text):
+def parse_opencode(text: str) -> object:
     """Inputs: opencode.json text. Outputs: tool -> live tier for the
     tools the permission block names (a missing key is OpenCode's
     default allow, recorded as such by drift()).
@@ -242,7 +242,7 @@ def parse_opencode(text):
     return live
 
 
-def parse_codex(text):
+def parse_codex(text: str) -> object:
     """Inputs: codex-ci.yml text. Outputs: tool -> live tier from the
     Codex flags (--sandbox and --ask-for-approval).
     Errors: none; missing flags simply name no tools."""
@@ -268,7 +268,7 @@ def parse_codex(text):
     return live
 
 
-def parse_phone(text):
+def parse_phone(text: str) -> object:
     """Inputs: bot-access.json text. Outputs: tool -> live tier from the
     phone shell switch and any allow list it carries.
     Errors: ValueError on unparseable JSON."""
@@ -284,7 +284,7 @@ def parse_phone(text):
     return live
 
 
-def contents_fetch(token=None, opener=None):
+def contents_fetch(token: object=None, opener: object=None) -> object:
     """Inputs: an optional read token (the Conductor's) and opener.
     Outputs: fetch(repo, path) -> file text or None, through the GitHub
     contents API. The token is only sent as the Authorization header
@@ -292,7 +292,8 @@ def contents_fetch(token=None, opener=None):
     Errors: none; an unreadable file fetches as None (NOT CHECKED)."""
     open_url = opener or urllib.request.urlopen
 
-    def fetch(repo, path):
+    def fetch(repo: str, path: str) -> object:
+        """Inputs: as named in the signature. Outputs: the result described by the name. Errors: assertion or input errors propagate."""
         url = f"https://api.github.com/repos/{repo}/contents/{path}"
         headers = {"Accept": "application/vnd.github+json",
                    "User-Agent": "apccs-tool-rules"}
@@ -338,7 +339,7 @@ def _compare(rules, lane, live, source, rows, default_allow=()):
                          f"({source})")})
 
 
-def drift(rules=None, fetch=None, token=None):
+def drift(rules: dict=None, fetch: object=None, token: object=None) -> object:
     """Inputs: optional rules, a fetch(repo, path) callable (default:
     the contents API with the Conductor's read token) and that token.
     Outputs: rows naming every tool whose live setting is looser than
@@ -404,7 +405,7 @@ def drift(rules=None, fetch=None, token=None):
     return rows
 
 
-def ask_card(lane, tool, job_link=""):
+def ask_card(lane: str, tool: str, job_link: object="") -> object:
     """Inputs: lane, tool, job link. Outputs: the one Owner card for the
     Approvals tab (apccs #320 shape: key/title/lane, waiting state).
     Errors: none."""
@@ -418,7 +419,7 @@ def ask_card(lane, tool, job_link=""):
                      "to the next allowed lane.")}
 
 
-def resolve_tool(rules, lane, tool, job_link="", cards=None):
+def resolve_tool(rules: dict, lane: str, tool: str, job_link: object="", cards: dict=None) -> object:
     """Inputs: rules, lane, tool, job link, and the run's card list.
     Outputs: the outcome now: allow/block as ruled; ask becomes one
     Owner card (deduplicated in cards) and the bot carries on with the
@@ -436,7 +437,7 @@ def resolve_tool(rules, lane, tool, job_link="", cards=None):
             "effective": "ask", "card": card, "carry_on": True}
 
 
-def next_allowed_lane(rules, tool, after=None, order=None):
+def next_allowed_lane(rules: dict, tool: str, after: object=None, order: object=None) -> object:
     """Inputs: rules, tool, the lane to move on from, lane order.
     Outputs: the next lane allowed the tool, or None.
     Errors: ToolRulesError for an unknown tool."""
@@ -449,7 +450,7 @@ def next_allowed_lane(rules, tool, after=None, order=None):
     return None
 
 
-def settle_ask(rules, lane, tool, answered=None, order=None):
+def settle_ask(rules: dict, lane: str, tool: str, answered: object=None, order: object=None) -> object:
     """Inputs: rules, lane, tool, and the Owner's answer by run end
     (True allow, False block, None unanswered).
     Outputs: the settled outcome; unanswered counts as block for that

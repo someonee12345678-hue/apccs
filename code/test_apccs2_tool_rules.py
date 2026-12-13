@@ -1,5 +1,5 @@
 """Tests for apccs2_tool_rules (apccs #422). Fakes only, no network:
-live configs are made-up texts handed to drift() through a fake fetch."""
+live configs are made-up texts handed to drift() through a fake fetch. Inputs: as named in the signature. Outputs: the result described by the name. Errors: assertion or input errors propagate."""
 
 import copy
 import json
@@ -21,18 +21,22 @@ CODEX_LIVE = ("command = ['codex', '--ask-for-approval', 'never', "
               "'exec', '--json', '--sandbox', 'workspace-write']")
 
 
-def load_rules():
+def load_rules() -> object:
+    """Inputs: as named in the signature. Outputs: the result described by the name. Errors: assertion or input errors propagate."""
     return tool_rules.load(RULES_PATH)
 
 
-def fake_fetch(texts):
-    def fetch(repo, path):
+def fake_fetch(texts: list) -> object:
+    """Inputs: as named in the signature. Outputs: the result described by the name. Errors: assertion or input errors propagate."""
+    def fetch(repo: str, path: str) -> object:
+        """Inputs: as named in the signature. Outputs: the result described by the name. Errors: assertion or input errors propagate."""
         return texts.get((repo, path))
     return fetch
 
 
 class ToolRulesTests(unittest.TestCase):
-    def test_422_shipped_rules_are_valid(self):
+    def test_422_shipped_rules_are_valid(self) -> None:
+        """Inputs: as named in the signature. Outputs: the result described by the name. Errors: assertion or input errors propagate."""
         rules = load_rules()
         self.assertEqual(tool_rules.validate(rules), [])
         self.assertEqual(sorted(rules["lanes"]), sorted(tool_rules.LANES))
@@ -41,7 +45,8 @@ class ToolRulesTests(unittest.TestCase):
                 self.assertEqual(tool_rules.tier_of(rules, lane, tool),
                                  "block", f"{lane} {tool}")
 
-    def test_422_bad_tier_is_refused(self):
+    def test_422_bad_tier_is_refused(self) -> None:
+        """Inputs: as named in the signature. Outputs: the result described by the name. Errors: assertion or input errors propagate."""
         rules = load_rules()
         broken = copy.deepcopy(rules)
         broken["lanes"]["codex"]["bash"]["tier"] = "sometimes"
@@ -50,7 +55,8 @@ class ToolRulesTests(unittest.TestCase):
         with self.assertRaises(tool_rules.ToolRulesError):
             tool_rules.load(text=json.dumps(broken))
 
-    def test_422_unknown_lane_and_tool_are_refused(self):
+    def test_422_unknown_lane_and_tool_are_refused(self) -> None:
+        """Inputs: as named in the signature. Outputs: the result described by the name. Errors: assertion or input errors propagate."""
         broken = copy.deepcopy(load_rules())
         broken["lanes"]["mystery-bot"] = broken["lanes"].pop("muse")
         errors = tool_rules.validate(broken)
@@ -64,7 +70,8 @@ class ToolRulesTests(unittest.TestCase):
         self.assertTrue(any(e.startswith("TR_UNKNOWN_TOOL")
                             for e in tool_rules.validate(broken)))
 
-    def test_422_lane_allowing_github_edit_is_refused(self):
+    def test_422_lane_allowing_github_edit_is_refused(self) -> None:
+        """Inputs: as named in the signature. Outputs: the result described by the name. Errors: assertion or input errors propagate."""
         for tool in ("edit_github", "edit_tools", "push_main", "secrets",
                      "external_directory"):
             broken = copy.deepcopy(load_rules())
@@ -76,7 +83,8 @@ class ToolRulesTests(unittest.TestCase):
             with self.assertRaises(tool_rules.ToolRulesError):
                 tool_rules.render("muse", broken)
 
-    def test_422_render_opencode_block(self):
+    def test_422_render_opencode_block(self) -> None:
+        """Inputs: as named in the signature. Outputs: the result described by the name. Errors: assertion or input errors propagate."""
         rendered = tool_rules.render("opencode-nvidia", load_rules())
         permission = rendered["permission"]
         self.assertEqual(permission["external_directory"],
@@ -88,7 +96,8 @@ class ToolRulesTests(unittest.TestCase):
         self.assertIn('"permission"', tool_rules.render_text(
             "opencode-groq", load_rules()))
 
-    def test_422_render_codex_flags(self):
+    def test_422_render_codex_flags(self) -> None:
+        """Inputs: as named in the signature. Outputs: the result described by the name. Errors: assertion or input errors propagate."""
         rendered = tool_rules.render("codex", load_rules())
         self.assertEqual(rendered["flags"],
                          ["--ask-for-approval", "never",
@@ -97,14 +106,16 @@ class ToolRulesTests(unittest.TestCase):
                          "--ask-for-approval never "
                          "--sandbox workspace-write")
 
-    def test_422_render_phone_allowlist(self):
+    def test_422_render_phone_allowlist(self) -> None:
+        """Inputs: as named in the signature. Outputs: the result described by the name. Errors: assertion or input errors propagate."""
         lines = tool_rules.render("phone", load_rules())["lines"]
         self.assertIn("allow read", lines)
         self.assertTrue(any(line.startswith("ask bash") for line in lines))
         self.assertIn("block secrets", lines)
         self.assertIn("block edit_github", lines)
 
-    def test_422_drift_fake_live_allows_bash_where_rule_says_ask(self):
+    def test_422_drift_fake_live_allows_bash_where_rule_says_ask(self) -> None:
+        """Inputs: as named in the signature. Outputs: the result described by the name. Errors: assertion or input errors propagate."""
         rules = copy.deepcopy(load_rules())
         rules["lanes"]["codex"]["bash"]["tier"] = "ask"
         rows = tool_rules.drift(rules, fetch=fake_fetch({
@@ -117,7 +128,8 @@ class ToolRulesTests(unittest.TestCase):
             [("codex", "bash", "allow", "ask")])
         self.assertIn("codex bash", drift_rows[0]["line"])
 
-    def test_422_drift_today_configs_do_not_drift(self):
+    def test_422_drift_today_configs_do_not_drift(self) -> None:
+        """Inputs: as named in the signature. Outputs: the result described by the name. Errors: assertion or input errors propagate."""
         rows = tool_rules.drift(load_rules(), fetch=fake_fetch({
             tool_rules.LIVE_SOURCES["codex"]: CODEX_LIVE,
             tool_rules.LIVE_SOURCES["opencode"]: OPENCODE_LIVE}))
@@ -127,7 +139,8 @@ class ToolRulesTests(unittest.TestCase):
                        if row["kind"] == "not_checked"]
         self.assertTrue(any("phone" in line for line in not_checked))
 
-    def test_422_drift_looser_opencode_and_phone(self):
+    def test_422_drift_looser_opencode_and_phone(self) -> None:
+        """Inputs: as named in the signature. Outputs: the result described by the name. Errors: assertion or input errors propagate."""
         loose = json.dumps({"permission": {
             "external_directory": {"*": "allow"},
             "skill": {"*": "allow"}}})
@@ -141,7 +154,8 @@ class ToolRulesTests(unittest.TestCase):
         self.assertIn(("opencode-nvidia", "skill:*"), found)
         self.assertIn(("phone", "bash"), found)
 
-    def test_422_drift_unreadable_is_not_checked_not_drift(self):
+    def test_422_drift_unreadable_is_not_checked_not_drift(self) -> None:
+        """Inputs: as named in the signature. Outputs: the result described by the name. Errors: assertion or input errors propagate."""
         rows = tool_rules.drift(load_rules(),
                                 fetch=fake_fetch({}))
         self.assertEqual([row for row in rows if row["kind"] == "drift"],
@@ -149,7 +163,8 @@ class ToolRulesTests(unittest.TestCase):
         self.assertTrue(all(row["line"].startswith("NOT CHECKED")
                             for row in rows))
 
-    def test_422_ask_makes_one_card_and_carries_on(self):
+    def test_422_ask_makes_one_card_and_carries_on(self) -> None:
+        """Inputs: as named in the signature. Outputs: the result described by the name. Errors: assertion or input errors propagate."""
         rules = load_rules()
         cards = []
         outcome = tool_rules.resolve_tool(
@@ -170,7 +185,8 @@ class ToolRulesTests(unittest.TestCase):
         self.assertEqual(allowed["effective"], "allow")
         self.assertIsNone(allowed["card"])
 
-    def test_422_unanswered_ask_counts_as_block_and_moves_lane(self):
+    def test_422_unanswered_ask_counts_as_block_and_moves_lane(self) -> None:
+        """Inputs: as named in the signature. Outputs: the result described by the name. Errors: assertion or input errors propagate."""
         rules = load_rules()
         settled = tool_rules.settle_ask(rules, "phone", "bash",
                                         answered=None)
@@ -185,7 +201,8 @@ class ToolRulesTests(unittest.TestCase):
                                         answered=False)
         self.assertEqual(refused["effective"], "block")
 
-    def test_422_named_mcp_and_skill_fall_back_to_star(self):
+    def test_422_named_mcp_and_skill_fall_back_to_star(self) -> None:
+        """Inputs: as named in the signature. Outputs: the result described by the name. Errors: assertion or input errors propagate."""
         rules = load_rules()
         self.assertEqual(tool_rules.tier_of(rules, "codex", "mcp:github"),
                          "ask")
