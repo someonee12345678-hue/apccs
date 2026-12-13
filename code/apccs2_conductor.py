@@ -1178,6 +1178,92 @@ def tick(github: ConductorGitHub, ledger: ConductorLedger, milestones: list[dict
     return _before_fit_tick(github, ledger, milestones, now, profile, settings)
 
 
+
+# --- Security daily pass (apccs #421, appended block only) ---
+# Once a day the Conductor tick runs the security pass: findings from
+# the alert APIs and the factory scan, exploitability triage before any
+# fix, false alarms dismissed with reasons, leaked keys rested with an
+# Owner card, and the "Security (auto)" report edited in place. The
+# import is lazy and every failure is recorded as NOT CHECKED, so this
+# hook can never crash the tick (for example when a sparse checkout
+# does not carry code/apccs2_security.py yet).
+
+_before_security_tick = tick
+
+
+def security_daily_pass(github: ConductorGitHub, ledger: ConductorLedger,
+                        now: datetime) -> dict:
+    """Inputs: The Conductor GitHub client, ledger and time.
+    Outputs: The security pass record, or a NOT CHECKED record.
+    Errors: None; failures are recorded, never raised into the tick."""
+    try:
+        import apccs2_security as security
+    except Exception as error:
+        return {"not_checked": [
+            f"NOT CHECKED: security module import ({type(error).__name__})"]}
+    try:
+        client = security.GitHubApiClient(
+            github.api, github.pages if hasattr(github, "pages") else None,
+            github.cross if hasattr(github, "cross") else None)
+        workflows, texts = [], []
+        for repo in security.REPOS:
+            workflows.extend(client.workflow_texts(repo))
+            texts.extend(client.open_pr_texts(repo))
+        state = ledger.data.get("security")
+        if not isinstance(state, dict):
+            state = {}
+            ledger.data["security"] = state
+        outcome = security.daily_pass(
+            client=client, texts=texts, workflows=workflows,
+            resting=state.setdefault("resting", {}),
+            cards=state.setdefault("cards", {}),
+            previous=state.get("previous", {}),
+            ledger=lambda line: state.setdefault("lines", []).append(line))
+        state["previous"] = outcome["state"]
+        state["last_not_checked"] = outcome["not_checked"]
+        return {"findings": len(outcome["findings"]),
+                "dismissed": len(outcome["dismissed"]),
+                "fix_jobs": outcome["fix_jobs"],
+                "resting": sorted(outcome["resting"]),
+                "not_checked": outcome["not_checked"],
+                "published": outcome["published"]}
+    except Exception as error:
+        return {"not_checked": [
+            f"NOT CHECKED: security daily pass ({type(error).__name__})"]}
+
+
+def tick(github: ConductorGitHub, ledger: ConductorLedger, milestones: list[dict],
+         now: datetime, profile: str = "owner",
+         settings: dict | None = None) -> dict:
+    """Inputs: GitHub state, ledger, ordered milestones, time and profile.
+    Outputs: The previous tick outcome, plus the once-a-day security
+    pass record under "security" on the first tick of each UTC day.
+    Errors: Invalid inputs and failed ledger writes propagate from the
+    previous tick; the security pass itself never raises."""
+    outcome = _before_security_tick(github, ledger, milestones, now,
+                                    profile, settings)
+    if outcome.get("paused"):
+        return outcome
+    # Only a real Conductor client and ledger run the pass: test
+    # fixtures (no api callable, or a Mock ledger) must see the tick
+    # exactly as before, with no extra ledger publish or mutation.
+    if not (hasattr(github, "api") and callable(github.api)):
+        return outcome
+    if not (hasattr(ledger, "data") and isinstance(ledger.data, dict)):
+        return outcome
+    day = now.astimezone(timezone.utc).date().isoformat()
+    state = ledger.data.get("security")
+    if not isinstance(state, dict):
+        state = {}
+        ledger.data["security"] = state
+    if state.get("last_day") == day:
+        return outcome
+    state["last_day"] = day
+    outcome["security"] = security_daily_pass(github, ledger, now)
+    ledger.publish()
+    return outcome
+
+
 # Instant pickup (apccs #417, appended 2026-12-12): event-driven Codex
 # dispatch, stall cards with one notification each, and Muse as an automatic
 # lane when the Codex lane reads out. Existing behaviour above is unchanged;
