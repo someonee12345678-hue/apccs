@@ -635,5 +635,82 @@ class InstantPickup417Tests(unittest.TestCase):
             github, github.issue(10), lanes, NOW, "owner", settings)
         self.assertEqual(worker, "muse")
 
+
+class GateRecoveryTests(unittest.TestCase):
+    def test_396_refusal_posts_once_with_evidence(self) -> None:
+        """Inputs: Offline fixtures. Outputs: Checks refusal posts once with evidence. Errors: Assertion failures."""
+        github = Mock()
+        issues = []
+        github.pages.return_value = issues
+
+        def _request(method, path, body=None):
+            if method == "GET":
+                return []
+            self.assertEqual((method, path), ("POST", "issues"))
+            issues.append(body)
+
+        github.request.side_effect = _request
+        graphql = Mock(side_effect=conductor.GitHubError("revert denied"))
+        lines = ["setup", "FAIL: test_one"] + [str(i) for i in range(25)] + ["ERROR: test_two"]
+        with patch("apccs2_fixit.jobs_evidence", return_value=[("Frozen files and all tests", lines)]):
+            for _ in range(2):
+                conductor.request_revert(github, graphql, {"number": 17, "node_id": "pr",
+                                         "merge_commit_sha": "abc"}, {"id": 5}, "example/repo", True)
+        issue, = issues
+        self.assertEqual(issue["title"], "Main is red after #17")
+        self.assertEqual(issue["labels"], ["codex-ci-fix"])
+        self.assertIn("test_one, test_two", issue["body"])
+        self.assertIn("revert denied", issue["body"])
+        self.assertTrue(issue["body"].endswith("    18"))
+
+    def test_396_refused_issue_and_logs_do_not_raise(self) -> None:
+        """Inputs: Offline fixtures. Outputs: Checks refused issue and logs do not raise. Errors: Assertion failures."""
+        github = Mock()
+        github.request.side_effect = [[], conductor.GitHubError("no write")]
+        github.pages.return_value = []
+        with patch("apccs2_fixit.jobs_evidence", side_effect=OSError()):
+            conductor.request_revert(github, Mock(return_value={"errors": ["denied"]}),
+                                     {"number": 8, "node_id": "pr", "merge_commit_sha": "abc"},
+                                     {"id": 6}, "example/repo", True)
+        self.assertEqual(github.request.call_args.args[:2], ("POST", "issues"))
+
+    def test_396_stop_until_named_job_is_green(self) -> None:
+        """Inputs: Offline fixtures. Outputs: Checks stop until named job is green. Errors: Assertion failures."""
+        import apccs2_automerge_rules as rules
+        run = dict(id=5, event="push", status="completed", conclusion="failure")
+        with patch.dict("os.environ", GITHUB_REPOSITORY="example/repo"), patch.object(
+                rules, "GitHub") as client, patch.object(rules, "run_builder_merges") as merge:
+            github = client.return_value
+            github.request.side_effect = [{"sha": "abc"}, {"workflow_runs": [run]}] * 3
+            conductor.automerge_tick(legacy_gate=True)
+            run["conclusion"] = "success"
+            github.pages.return_value = [{"name": rules.TEST_CHECK, "conclusion": "skipped"}]
+            conductor.automerge_tick(legacy_gate=True)
+            merge.assert_not_called()
+            github.pages.return_value[0]["conclusion"] = "success"
+            conductor.automerge_tick(legacy_gate=True)
+            self.assertEqual(merge.call_args.kwargs["verified_main"], "abc")
+
+    def test_396_guard_event(self) -> None:
+        """Inputs: Offline fixtures. Outputs: Checks guard event. Errors: Assertion failures."""
+        import apccs2_automerge_rules as rules
+        github = Mock()
+        github.pages.return_value = [{"display_title": "APCCS guard for PR #1 at abc", "id": 3}]
+        self.assertEqual(rules.guard_check(github, {"number": 1, "head": {"sha": "abc"}})["id"], 3)
+        self.assertIn("event=pull_request&", github.pages.call_args.args[0])
+
+    def test_396_trusted_checkout(self) -> None:
+        """Inputs: Offline fixtures. Outputs: Checks trusted checkout. Errors: Assertion failures."""
+        from pathlib import Path
+        import re
+        workflows = Path(__file__).resolve().parents[1] / ".github/workflows"
+        gate = (workflows / "auto-merge-gate.yml").read_text()
+        paths = re.search(r"(?m)^ +sparse-checkout: \|\n((?: {12}[^\n]+\n)+)", gate)[1]
+        self.assertEqual(paths.split(), ["code/", "plan/QUEUE.md"])
+        self.assertIn("ref: refs/heads/main", gate)
+        for path in workflows.glob("*.y*ml"):
+            self.assertNotIn("pull_request_target", path.read_text(), path.name)
+        self.assertIn("import apccs2_conductor as c; sys.argv[1:]", (workflows / "conductor.yml").read_text())
+
 if __name__ == "__main__":
     unittest.main()

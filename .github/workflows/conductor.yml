@@ -38,7 +38,7 @@ jobs:
           CONDUCTOR_TERMUX_SWITCH: ${{ vars.CONDUCTOR_TERMUX_SWITCH }}
           CONDUCTOR_PHONE_RUNNER: ${{ vars.CONDUCTOR_PHONE_RUNNER }}
           CONDUCTOR_PHONE_MODEL: ${{ vars.CONDUCTOR_PHONE_MODEL }}
-        run: python3 code/apccs2_conductor.py --scheduled
+        run: python3 -I -c 'import sys; sys.path.insert(0,"code"); import apccs2_conductor as c; sys.argv[1:]=["--scheduled"]; raise SystemExit(c.main())'
 
   automerge:
     name: Evaluate builder PRs and watch main

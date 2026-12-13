@@ -1937,3 +1937,93 @@ def choose_route(github: ConductorGitHub, issue: dict, lanes: dict, now: datetim
                     and github.preflight("muse", issue) is None):
                 return "muse", None, None
     return _before_cost_route(github, issue, lanes, now, profile, settings, unavailable)
+
+
+def _red_main_issue(github, repo, number, run, refusal):
+    """Report a refused revert once while the matching repair issue is open."""
+    from apccs2_automerge_rules import TEST_CHECK
+    from apccs2_fixit import TEST, jobs_evidence, log_lines
+
+    title = f"Main is red after #{number}"
+    if any("pull_request" not in item and item["title"] == title
+           for item in github.pages("issues?state=open&per_page=100")):
+        return
+    try:
+        logs = jobs_evidence(GitHub(scheduled=True), f"repos/{repo}", run, None)
+        lines = next((lines for name, lines in logs if name == TEST_CHECK), [])
+    except Exception as error:
+        print(f"Main job logs unavailable ({type(error).__name__})")
+        lines = []
+    names = dict.fromkeys(match[1] for line in lines if (match := TEST.match(line)))
+    start = next((i for i, line in enumerate(lines)
+                  if TEST.match(line) or line.startswith(("Traceback", "##[error]", "AssertionError"))), None)
+    evidence = lines[start:start + 20] if start is not None else lines[:20]
+    body = (f"STOP auto-merges until {TEST_CHECK} passes on main.\n"
+            f"https://github.com/{repo}/actions/runs/{run['id']}\n"
+            f"Revert refused: {' '.join(log_lines(str(refusal)))[:300]}\n\n"
+            f"Failing tests: {', '.join(names)[:12000] or 'unavailable'}\n\n"
+            "First 20 error lines\n\n" +
+            "\n".join("    " + line[:2000] for line in evidence or ["Job log unavailable"]))
+    github.request("POST", "issues", {"title": title, "labels": ["codex-ci-fix"], "body": body})
+
+
+_request_revert_with_card = request_revert
+
+
+class _RevertRefused(Exception):
+    """Only a failed creation mutation needs a repair issue."""
+
+
+def request_revert(github: object, graphql: Callable[..., dict], pull: dict, run: dict,
+                   repo: str, allow_arm: bool) -> None:
+    """Inputs: Clients, PR, run and merge controls. Outputs: Revert or repair issue.
+    Errors: Recovery failures leave merging paused.
+    """
+    def _checked_graphql(path, **kwargs):
+        if kwargs.get("data", {}).get("query") != REVERT_MUTATION:
+            return graphql(path, **kwargs)
+        try:
+            result = graphql(path, **kwargs)
+            if result.get("errors"):
+                raise GitHubError(str(result["errors"])[:300])
+            if not result["data"]["revertPullRequest"]["revertPullRequest"]["number"]:
+                raise GitHubError("No revert PR returned")
+            return result
+        except Exception as error:
+            raise _RevertRefused(str(error)) from error
+
+    try:
+        _request_revert_with_card(github, _checked_graphql, pull, run, repo, allow_arm)
+    except _RevertRefused as refusal:
+        try:
+            _red_main_issue(github, repo, pull["number"], run, refusal)
+        except Exception as error:
+            print(f"STOP — repair issue unavailable ({type(error).__name__})")
+    except Exception as error:
+        print(f"STOP — revert recovery unavailable ({type(error).__name__})")
+
+
+def automerge_tick(*, legacy_gate: bool = False, dry_run: bool = False) -> None:
+    """Inputs: Gate mode and GitHub environment. Outputs: STOP reason or merge evaluation.
+    Errors: Failed verification reads abort merging.
+    """
+    import apccs2_automerge_rules as rules
+
+    repo = os.environ["GITHUB_REPOSITORY"]
+    github = rules.GitHub(repo)
+    sha = github.request("GET", "commits/main")["sha"]
+    runs = github.request("GET", f"{TEST_WORKFLOW}/runs?branch=main&head_sha={sha}")["workflow_runs"]
+    latest = max((run for run in runs if run["event"] in {"push", "workflow_dispatch"}),
+                 key=lambda run: (run["id"], run.get("run_attempt", 1)), default=None)
+    if not latest or latest["status"] != "completed" or latest["conclusion"] != "success":
+        print(f"STOP — waiting for {rules.TEST_CHECK} to pass on main")
+        if not legacy_gate and not dry_run:
+            main_test_state(github, ConductorGitHub(scheduled=True).api, repo,
+                            os.environ.get("APCCS_PROFILE", "owner"))
+        return
+    jobs = github.pages(f"actions/runs/{latest['id']}/attempts/{latest.get('run_attempt', 1)}/jobs?per_page=100",
+                        "jobs")
+    if not any(job["name"] == rules.TEST_CHECK and job["conclusion"] == "success" for job in jobs):
+        print(f"STOP — no passing {rules.TEST_CHECK} job on main")
+        return
+    rules.run_builder_merges(github, repo, legacy_gate=legacy_gate, dry_run=dry_run, verified_main=sha)

@@ -784,3 +784,15 @@ def run_builder_merges(github: GitHub, repo: str, *, legacy_gate: bool = False,
         return
     checked = _DoneCheckMergeClient(github, repo, assess_pull, dry_run)
     _RUN_BUILDER_MERGES(checked, repo, legacy_gate=legacy_gate, dry_run=dry_run, verified_main=verified_main)
+
+
+def guard_check(github: GitHub, pull: dict) -> dict | None:
+    """Inputs: Client and PR. Outputs: Latest matching guard. Errors: API failures propagate."""
+    title = f"APCCS guard for PR #{pull['number']} at {pull['head']['sha']}"
+    filters = {"event": "pull_request", "per_page": "100"}
+    if pull.get("created_at"):
+        filters["created"] = ">=" + pull["created_at"]
+    runs = github.pages(f"actions/workflows/apccs-guard.yml/runs?{urlencode(filters)}", "workflow_runs")
+    latest = max((run for run in runs if run["display_title"] == title),
+                 key=lambda run: run["id"], default=None)
+    return {**latest, "name": GUARD_CHECK} if latest else None

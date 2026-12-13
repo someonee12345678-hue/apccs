@@ -297,5 +297,23 @@ class FixitTests(unittest.TestCase):
         self.assertEqual(github.api.call_args.kwargs, {"token": "fake"})
 
 
+
+class GitHubDiagnosticsTests(unittest.TestCase):
+    def test_396_cli_diagnostics(self) -> None:
+        """Inputs: Offline fixtures. Outputs: Checks cli diagnostics. Errors: Assertion failures."""
+        from unittest.mock import patch
+        client = fixit.GitHub()
+        with patch("apccs2_fixit.subprocess.run") as run:
+            run.return_value = Mock(returncode=0, stdout="ok")
+            self.assertEqual(client.gh("api", "graphql"), "ok")
+            message = "revert refused " + "x" * 310
+            run.return_value = Mock(returncode=1, stderr=message, stdout="")
+            with self.assertRaises(fixit.GitHubError) as caught:
+                client.api("graphql")
+            self.assertEqual(str(caught.exception), message[:300])
+            run.return_value.stderr = "missing (HTTP 404)"
+            with self.assertRaisesRegex(fixit.GitHubError, "^404$"):
+                client.api("repos/example/repo")
+
 if __name__ == "__main__":
     unittest.main()

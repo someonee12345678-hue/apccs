@@ -17,9 +17,6 @@ on:
   workflow_run:
     workflows: ["APCCS tests", "APCCS guard", "Fix-it verification"]
     types: [completed]
-  pull_request_target:
-    types: [ready_for_review, labeled, unlabeled, edited]
-    branches: [main]
   schedule:
     - cron: "17 */6 * * *"
   workflow_dispatch:
@@ -45,8 +42,7 @@ jobs:
     name: Auto-merge gate
     if: >-
       github.event_name != 'workflow_run' ||
-      github.event.workflow_run.event == 'pull_request' ||
-      github.event.workflow_run.event == 'pull_request_target'
+      github.event.workflow_run.event == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -56,10 +52,7 @@ jobs:
           ref: refs/heads/main
           persist-credentials: false
           sparse-checkout: |
-            code/apccs2_automerge_rules.py
-            code/apccs2_conductor.py
-            code/apccs2_fixit.py
-            code/apccs2_mission_bots.py
+            code/
             plan/QUEUE.md
           sparse-checkout-cone-mode: false
       - name: Evaluate open PRs and squash merge eligible builder PRs
