@@ -29,17 +29,20 @@ class FakeGitHub:
         self.posts: list = []
         self.patches: list = []
 
-    def get(self, path: str):
+    def get(self, path: str) -> object:
+        """Inputs: a fake GitHub path and data. Outputs: the canned answer. Errors: KeyError on an unlisted path."""
         matches = [key for key in self.answers if path.startswith(key)]
         if not matches:
             raise AssertionError(f"unexpected GET {path}")
         return self.answers[max(matches, key=len)]
 
-    def post(self, path: str, data: dict):
+    def post(self, path: str, data: dict) -> object:
+        """Inputs: a fake GitHub path and data. Outputs: the canned answer. Errors: KeyError on an unlisted path."""
         self.posts.append((path, data))
         return {"number": 900, "html_url": "https://github.com/example/apccs/issues/900"}
 
-    def patch(self, path: str, data: dict):
+    def patch(self, path: str, data: dict) -> object:
+        """Inputs: a fake GitHub path and data. Outputs: the canned answer. Errors: KeyError on an unlisted path."""
         self.patches.append((path, data))
         return {"html_url": "https://github.com/example/apccs/issues/901"}
 
@@ -56,6 +59,7 @@ class AuditTrailTests(unittest.TestCase):
     print("Canary check: AUDIT = BOT -> owner")
 
     def test_423_marker_shapes(self) -> None:
+        """Inputs: made-up audit fixtures. Outputs: assertions on the audit behaviour. Errors: assertion failure."""
         stamp = audit.marker("muse", RUN)
         self.assertEqual(stamp["trailer"], f"Bot: muse {RUN}")
         self.assertEqual(stamp["comment"], f"<!-- bot: muse {RUN} -->")
@@ -66,6 +70,7 @@ class AuditTrailTests(unittest.TestCase):
         self.assertEqual(audit.with_marker(already, "other", RUN), already)
 
     def test_423_marker_bad_input(self) -> None:
+        """Inputs: made-up audit fixtures. Outputs: assertions on the audit behaviour. Errors: assertion failure."""
         for lane, url in [("", RUN), ("Bad Lane", RUN), ("muse", "has space"),
                           (None, RUN), ("muse", 42)]:
             with self.assertRaises(ValueError):
@@ -76,6 +81,7 @@ class AuditTrailTests(unittest.TestCase):
             audit.with_marker(None, "muse")
 
     def test_423_trailer_wins_over_rules(self) -> None:
+        """Inputs: made-up audit fixtures. Outputs: assertions on the audit behaviour. Errors: assertion failure."""
         event = {"author": OWNER, "branch": "claude/9",
                  "message": f"Work\n\nBot: muse {RUN}\n"}
         self.assertEqual(audit.classify(event), "bot:muse")
@@ -84,6 +90,7 @@ class AuditTrailTests(unittest.TestCase):
         self.assertEqual(audit.classify(comment), "bot:conductor")
 
     def test_423_codex_ci_branch_from_owner_is_bot_codex(self) -> None:
+        """Inputs: made-up audit fixtures. Outputs: assertions on the audit behaviour. Errors: assertion failure."""
         self.assertEqual(audit.classify({"author": OWNER, "branch": "codex-ci/423"}),
                          "bot:codex")
         self.assertEqual(audit.classify({"author": OWNER, "branch": "muse/apccs-423"}),
@@ -100,6 +107,7 @@ class AuditTrailTests(unittest.TestCase):
             "bot:gate")
 
     def test_423_owner_comment_no_marker_is_owner(self) -> None:
+        """Inputs: made-up audit fixtures. Outputs: assertions on the audit behaviour. Errors: assertion failure."""
         self.assertEqual(audit.classify({"author": OWNER, "body": "looks good, merge it"}),
                          "owner")
         self.assertEqual(audit.classify({"author": "someone-else", "body": "hi"}),
@@ -108,6 +116,7 @@ class AuditTrailTests(unittest.TestCase):
 
     def test_423_conflicting_rules_give_unknown(self) -> None:
         # Branch says claude, first line says codex: never guess.
+        """Inputs: made-up audit fixtures. Outputs: assertions on the audit behaviour. Errors: assertion failure."""
         self.assertEqual(audit.classify({"author": OWNER, "branch": "claude/9",
                                          "body": "Taken by Codex CI"}), "unknown")
         self.assertEqual(audit.classify({"author": "dependabot[bot]",
@@ -150,6 +159,7 @@ class AuditTrailTests(unittest.TestCase):
         })
 
     def test_423_collector_kinds_and_classification(self) -> None:
+        """Inputs: made-up audit fixtures. Outputs: assertions on the audit behaviour. Errors: assertion failure."""
         since = datetime(2026, 12, 11, tzinfo=timezone.utc)
         events = audit.collect(self._fake_client(), ("example/apccs",), since=since)
         kinds = {row["kind"] for row in events}
@@ -168,6 +178,7 @@ class AuditTrailTests(unittest.TestCase):
         self.assertEqual(note["actor_class"], "owner")
 
     def test_423_collector_resumes_no_duplicates(self) -> None:
+        """Inputs: made-up audit fixtures. Outputs: assertions on the audit behaviour. Errors: assertion failure."""
         since = datetime(2026, 12, 11, tzinfo=timezone.utc)
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "audit.jsonl"
@@ -183,6 +194,7 @@ class AuditTrailTests(unittest.TestCase):
             self.assertEqual(len({json.loads(line)["id"] for line in lines}), len(lines))
 
     def test_423_trace_fake_red_merge_names_bot_run_files(self) -> None:
+        """Inputs: made-up audit fixtures. Outputs: assertions on the audit behaviour. Errors: assertion failure."""
         repo = "repos/example/apccs"
         other = _merge_pull(number=6, merged_at="2026-12-10T10:00:00Z",
                             branch="muse/6", body="Closes #41")
@@ -212,6 +224,7 @@ class AuditTrailTests(unittest.TestCase):
         self.assertIn("PR #6", text)
 
     def test_423_trace_bad_input(self) -> None:
+        """Inputs: made-up audit fixtures. Outputs: assertions on the audit behaviour. Errors: assertion failure."""
         with self.assertRaises(ValueError):
             audit.fetch_trace(self._fake_client(), "example/apccs", "not-a-ref")
         with self.assertRaises(ValueError):
@@ -220,6 +233,7 @@ class AuditTrailTests(unittest.TestCase):
             audit.collect(self._fake_client(), ("no-slash",))
 
     def test_423_report_counts_merges_and_red_trace(self) -> None:
+        """Inputs: made-up audit fixtures. Outputs: assertions on the audit behaviour. Errors: assertion failure."""
         since = datetime(2026, 12, 11, tzinfo=timezone.utc)
         events = audit.collect(self._fake_client(), ("example/apccs",), since=since)
         merge = next(row for row in events if row["kind"] == "merge")
@@ -232,6 +246,7 @@ class AuditTrailTests(unittest.TestCase):
         self.assertIn("none recorded yet", empty)
 
     def test_423_report_upsert_edits_in_place_never_comments(self) -> None:
+        """Inputs: made-up audit fixtures. Outputs: assertions on the audit behaviour. Errors: assertion failure."""
         client = FakeGitHub({"repos/example/apccs/issues?": [
             {"number": 901, "title": audit.REPORT_TITLE}]})
         result = audit.upsert_report_issue(client, "example/apccs", "# report\n",

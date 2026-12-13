@@ -671,7 +671,7 @@ if __name__ == "__main__":
 def factory_marker() -> dict:
     """Inputs: the Actions environment.
     Outputs: the factory-repair marker dict from apccs2_audit, or the
-    plain trailer/comment pair when that module is unavailable."""
+    plain trailer/comment pair when that module is unavailable. Errors: none; a fallback marker pair is returned."""
     try:
         import apccs2_audit
         return apccs2_audit.marker("factory-repair",
@@ -689,8 +689,12 @@ def repair_prompt(task: str, verdict: Verdict, resume: bool) -> str:
     """Inputs: original task text, failing verdict, whether the session
     is resumed. Outputs: the repair prompt plus the audit-marker rule.
     Errors: none."""
+    prompt = _before_audit_repair_prompt(task, verdict, resume)
+    if os.environ.get("GITHUB_ACTIONS") != "true" \
+            and not os.environ.get("APCCS_AUDIT_FILE"):
+        return prompt
     stamp = factory_marker()
-    return (_before_audit_repair_prompt(task, verdict, resume)
+    return (prompt
             + "\n\nAudit trail: end every commit message with the trailer "
             f"`{stamp['trailer']}` and put `{stamp['comment']}` in every "
               "pull-request body or comment you write.")

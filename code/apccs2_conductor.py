@@ -1513,7 +1513,10 @@ def audit_comment_body(body: object, lane: str = "conductor") -> object:
     """Inputs: a comment/issue body about to be written.
     Outputs: the body with the bot marker appended. Ledger bodies (parsed
     back by ConductorLedger), bare trigger comments like "/oc" and
-    non-text bodies are returned unchanged."""
+    non-text bodies are returned unchanged. Errors: none; failures return the body unchanged."""
+    if os.environ.get("GITHUB_ACTIONS") != "true" \
+            and not os.environ.get("APCCS_AUDIT_FILE"):
+        return body
     if not isinstance(body, str) or not body.strip() or body.strip().startswith("/"):
         return body
     if MARKER.strip() in body:
@@ -1556,13 +1559,16 @@ class _AuditClient:
         match = re.match(r"repos/([\w.-]+/[\w.-]+)(?:/|$)", path)
         return self.github.cross(match[1]) if match else {}
 
-    def get(self, path: str):
+    def get(self, path: str) -> object:
+        """Inputs: get arguments. Outputs: the get result. Errors: AuditError/client failures propagate."""
         return self.github.api(path, **self._options(path))
 
-    def post(self, path: str, data: dict):
+    def post(self, path: str, data: dict) -> object:
+        """Inputs: post arguments. Outputs: the post result. Errors: AuditError/client failures propagate."""
         return self.github.api(path, method="POST", data=data, **self._options(path))
 
-    def patch(self, path: str, data: dict):
+    def patch(self, path: str, data: dict) -> object:
+        """Inputs: patch arguments. Outputs: the patch result. Errors: AuditError/client failures propagate."""
         return self.github.api(path, method="PATCH", data=data, **self._options(path))
 
 
@@ -1604,9 +1610,18 @@ def tick(github: ConductorGitHub, ledger: ConductorLedger, milestones: list[dict
     """Inputs: GitHub state, ledger, ordered milestones, time and profile.
     Outputs: the Conductor decision, plus the audit pass outcome under
     "audit" when the tick was not paused. Audit failures are recorded,
-    never raised into the tick."""
+    never raised into the tick. Errors: wrapped tick errors propagate; audit failures are recorded."""
     outcome = _before_audit_tick(github, ledger, milestones, now, profile, settings)
-    if outcome.get("paused") or not hasattr(github, "api"):
+    if outcome.get("paused"):
+        return outcome
+    try:
+        api = github.api
+    except AttributeError:
+        return outcome
+    if not callable(api):
+        return outcome
+    if os.environ.get("GITHUB_ACTIONS") != "true" \
+            and not os.environ.get("APCCS_AUDIT_FILE"):
         return outcome
     try:
         outcome["audit"] = audit_pass(github)

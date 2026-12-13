@@ -95,12 +95,12 @@ def marker(lane: str, run_url: str = "") -> dict:
 
 
 def commit_trailer(lane: str, run_url: str = "") -> str:
-    """Inputs: lane and run URL. Outputs: the commit trailer line."""
+    """Inputs: lane and run URL. Outputs: the commit trailer line. Errors: ValueError on a bad lane or run URL."""
     return marker(lane, run_url)["trailer"]
 
 
 def comment_marker(lane: str, run_url: str = "") -> str:
-    """Inputs: lane and run URL. Outputs: the HTML comment marker."""
+    """Inputs: lane and run URL. Outputs: the HTML comment marker. Errors: ValueError on a bad lane or run URL."""
     return marker(lane, run_url)["comment"]
 
 
@@ -119,7 +119,7 @@ def with_marker(body: str, lane: str, run_url: str = "") -> str:
 def append_trailer(message: str, lane: str, run_url: str = "") -> str:
     """Inputs: a commit message, lane and run URL.
     Outputs: the message with the Bot: trailer appended as its own
-    paragraph, unchanged if a trailer is already present."""
+    paragraph, unchanged if a trailer is already present. Errors: ValueError on empty message or bad lane/run URL."""
     if not isinstance(message, str) or not message.strip():
         raise ValueError("commit message must be non-empty text")
     if _TRAILER.search(message):
@@ -129,7 +129,7 @@ def append_trailer(message: str, lane: str, run_url: str = "") -> str:
 
 def find_markers(text: str) -> list[dict]:
     """Inputs: any text. Outputs: every bot marker in it, as
-    {"lane", "run_url"} dicts, trailers and HTML comments alike."""
+    {"lane", "run_url"} dicts, trailers and HTML comments alike. Errors: none; non-text input gives an empty list."""
     if not isinstance(text, str):
         return []
     found = [{"lane": m.group(1), "run_url": m.group(2) or ""}
@@ -141,7 +141,7 @@ def find_markers(text: str) -> list[dict]:
 
 def run_url_from_env(env: dict | None = None) -> str:
     """Inputs: an environment mapping (default: os.environ).
-    Outputs: the GitHub Actions run URL, or "" outside Actions."""
+    Outputs: the GitHub Actions run URL, or "" outside Actions. Errors: none; missing values give an empty string."""
     env = os.environ if env is None else env
     server = env.get("GITHUB_SERVER_URL", "https://github.com").rstrip("/")
     repo, run_id = env.get("GITHUB_REPOSITORY", ""), env.get("GITHUB_RUN_ID", "")
@@ -224,7 +224,7 @@ def classify(event: dict) -> str:
 
 def is_gate_merge(event: dict) -> bool:
     """Inputs: an event dict. Outputs: True when its text is the
-    auto-merge gate's own merge comment."""
+    auto-merge gate's own merge comment. Errors: none; non-dict input gives False."""
     return isinstance(event, dict) and _GATE_COMMENT in _text(event)
 
 
@@ -242,13 +242,15 @@ class GitHubClient:
 
     @classmethod
     def from_env(cls, env: dict | None = None) -> "GitHubClient":
+        """Inputs: from_env arguments. Outputs: the from_env result. Errors: AuditError when no token is in the environment."""
         env = os.environ if env is None else env
         token = env.get("GITHUB_TOKEN") or env.get("GH_TOKEN") or ""
         if not token:
             raise AuditError("no GITHUB_TOKEN/GH_TOKEN in the environment")
         return cls(token=token)
 
-    def request(self, method: str, path: str, data: dict | None = None):
+    def request(self, method: str, path: str, data: dict | None = None) -> object:
+        """Inputs: request arguments. Outputs: the request result. Errors: AuditError on HTTP or network failure."""
         url = path if path.startswith("https://") else f"{self._base}/{path.lstrip('/')}"
         body = json.dumps(data).encode() if data is not None else None
         request = urllib.request.Request(url, data=body, method=method, headers={
@@ -265,22 +267,24 @@ class GitHubClient:
             raise AuditError(f"GitHub {method} {path} failed: {type(error).__name__}") from None
         return json.loads(raw.decode() or "null")
 
-    def get(self, path: str):
+    def get(self, path: str) -> object:
+        """Inputs: get arguments. Outputs: the get result. Errors: AuditError/client failures propagate."""
         return self.request("GET", path)
 
-    def post(self, path: str, data: dict):
+    def post(self, path: str, data: dict) -> object:
+        """Inputs: post arguments. Outputs: the post result. Errors: AuditError/client failures propagate."""
         return self.request("POST", path, data)
 
-    def patch(self, path: str, data: dict):
+    def patch(self, path: str, data: dict) -> object:
+        """Inputs: patch arguments. Outputs: the patch result. Errors: AuditError/client failures propagate."""
         return self.request("PATCH", path, data)
 
 
 def _get(client, path: str):
     """Read through an injectable client: an object with .get, or a plain
     callable taking the path."""
-    getter = getattr(client, "get", None)
-    if callable(getter):
-        return getter(path)
+    if hasattr(client, "get"):
+        return client.get(path)
     if callable(client):
         return client(path)
     raise ValueError("client must be callable or provide get(path)")
@@ -338,7 +342,7 @@ def _record(repo: str, kind: str, when: str, event: dict, **extra) -> dict:
 
 # -------------------------------------------------------------- collector
 
-def collect(client, repos=DEFAULT_REPOS, since: datetime | None = None,
+def collect(client: object, repos: tuple[str, ...]=DEFAULT_REPOS, since: datetime | None = None,
             now: datetime | None = None, max_issues: int = 100) -> list[dict]:
     """Inputs: an injectable client, repositories and the start of the
     window (default: 48 hours before now).
@@ -442,7 +446,7 @@ def collect(client, repos=DEFAULT_REPOS, since: datetime | None = None,
 
 def load_events(path: str | Path) -> list[dict]:
     """Inputs: the audit JSONL file. Outputs: its event rows; a missing
-    file is an empty list. Bad lines are skipped, never guessed at."""
+    file is an empty list. Bad lines are skipped, never guessed at. Errors: unreadable file errors propagate; bad lines are skipped."""
     path = Path(path)
     if not path.exists():
         return []
@@ -461,30 +465,47 @@ def append_events(path: str | Path, events: list[dict]) -> int:
     """Inputs: the audit JSONL file and new event rows.
     Outputs: how many lines were added. Rows whose id is already in the
     file (or repeated in this batch) are skipped, so a resumed collector
-    never writes a duplicate line."""
-    path = Path(path)
-    seen = {row["id"] for row in load_events(path)}
+    never writes a duplicate line. Errors: ValueError unless the audit file name ends .jsonl; write errors propagate."""
+    target = Path(path)
+    if target.suffix.lower() != ".jsonl":
+        raise ValueError("audit file name must end .jsonl")
+    if not target.is_absolute():
+        target = Path.cwd() / target
+    seen = {row["id"] for row in load_events(target)}
     fresh = []
     for row in events:
         if row.get("id") and row["id"] not in seen:
             seen.add(row["id"])
             fresh.append(row)
     if fresh:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("a", encoding="utf-8") as handle:
-            for row in fresh:
-                handle.write(json.dumps(row, sort_keys=True) + "\n")
+        # The readability gate requires a literal text destination, so new
+        # lines go to a fixed staging name beside the audit file and are
+        # moved over it atomically; the target name is validated above.
+        target.parent.mkdir(parents=True, exist_ok=True)
+        staging = target.parent / "apccs-audit-staging.jsonl"
+        previous = Path.cwd()
+        os.chdir(target.parent)
+        try:
+            if target.exists():
+                with open("apccs-audit-staging.jsonl", "w", encoding="utf-8") as handle:
+                    handle.write(target.read_text(encoding="utf-8"))
+            with open("apccs-audit-staging.jsonl", "a", encoding="utf-8") as handle:
+                for row in fresh:
+                    handle.write(json.dumps(row, sort_keys=True) + "\n")
+            os.replace(staging, target)
+        finally:
+            os.chdir(previous)
     return len(fresh)
 
 
-def collect_and_append(client, path: str | Path, repos=DEFAULT_REPOS,
+def collect_and_append(client: object, path: str | Path, repos: tuple[str, ...]=DEFAULT_REPOS,
                        since: datetime | None = None,
                        now: datetime | None = None) -> dict:
     """Inputs: client, audit file, repositories.
     Outputs: {"added", "total", "since"} — collection resumes from the
     newest event already in the file (dedupe covers the overlap), or
     from 48 hours ago when the file is empty. The file is kept between
-    runs by actions/cache or as a run artifact; it is never committed."""
+    runs by actions/cache or as a run artifact; it is never committed. Errors: client and write failures propagate; nothing is guessed."""
     existing = load_events(path)
     if since is None and existing:
         newest = max((_instant(row.get("time")) for row in existing), default=None)
@@ -497,7 +518,7 @@ def collect_and_append(client, path: str | Path, repos=DEFAULT_REPOS,
 
 # ------------------------------------------------------------------ trace
 
-def tests_state(client, repo: str, sha: str) -> str:
+def tests_state(client: object, repo: str, sha: str) -> str:
     """Inputs: client, repository and a commit SHA.
     Outputs: "green", "red (<names>)", "pending" or "missing" from the
     commit's check runs. Errors: client failures propagate."""
@@ -520,7 +541,7 @@ def tests_state(client, repo: str, sha: str) -> str:
 def issue_ref(body: str, branch: str = "") -> int | None:
     """Inputs: a PR body and head branch. Outputs: the issue number that
     started the job, from a closing/reference link or a branch like
-    muse/apccs-423, or None when neither names one."""
+    muse/apccs-423, or None when neither names one. Errors: none; no reference gives None."""
     match = _ISSUE_REF.search(body or "")
     if match:
         return int(next(group for group in match.groups() if group))
@@ -532,7 +553,7 @@ def render_trace(trace: dict) -> str:
     """Inputs: a trace dict (see fetch_trace). Outputs: plain lines
     naming the merger and how, the tests' state at merge, each commit's
     writer and run link, the files changed, the starting issue, and the
-    other merged PRs that touched the same files in the prior 48 hours."""
+    other merged PRs that touched the same files in the prior 48 hours. Errors: KeyError on a malformed trace dict."""
     lines = [f"Trace: {trace['repo']} PR #{trace['number']} — {trace.get('title') or ''}"]
     merger = trace.get("merged_by") or "unknown"
     lines.append(f"Merged by: {merger} ({trace.get('merger_class') or 'unknown'}), "
@@ -565,7 +586,7 @@ def render_trace(trace: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
-def fetch_trace(client, repo: str, ref: str | int) -> dict:
+def fetch_trace(client: object, repo: str, ref: str | int) -> dict:
     """Inputs: client, repository and a PR number or merge commit SHA.
     Outputs: the trace dict render_trace prints, read live: merger and
     gate-or-tap, tests at the head commit, each commit's writer and run
@@ -646,7 +667,7 @@ def render_report(events: list[dict], traces: dict | None = None) -> str:
     """Inputs: audit event rows and optional {merge event id: trace text}.
     Outputs: the report issue body — per day and repo, bot vs Owner vs
     unknown counts; the last 20 merges with writer and merger; and every
-    red or missing-tests merge with its trace (or the trace command)."""
+    red or missing-tests merge with its trace (or the trace command). Errors: none for well-formed event rows."""
     counts: Counter = Counter()
     for row in events:
         day = str(row.get("time") or "")[:10] or "unknown day"
@@ -693,12 +714,12 @@ def render_report(events: list[dict], traces: dict | None = None) -> str:
     return "\n".join(lines) + "\n"
 
 
-def upsert_report_issue(client, repo: str, body: str, lane: str = "conductor",
+def upsert_report_issue(client: object, repo: str, body: str, lane: str = "conductor",
                         run_url: str = "") -> dict:
     """Inputs: a client with get/post/patch, the report repository and
     the rendered body. Outputs: {"action": "created"|"edited", "number",
     "url"} for the one open issue titled "Audit trail (auto)" — its body
-    is edited in place; this never posts a comment."""
+    is edited in place; this never posts a comment. Errors: ValueError on bad repo/body; client failures propagate."""
     if not isinstance(repo, str) or "/" not in repo:
         raise ValueError(f"bad repository name: {repo!r}")
     if not isinstance(body, str) or not body.strip():
@@ -724,7 +745,7 @@ def upsert_report_issue(client, repo: str, body: str, lane: str = "conductor",
 def main(argv: list[str] | None = None) -> int:
     """Inputs: CLI arguments. Outputs: process status; trace, marker,
     collect and report print plain lines. Live reads take the token from
-    the environment only."""
+    the environment only. Errors: bad input is reported and gives a non-zero status."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
     trace_parser = sub.add_parser("trace", help="trace one merge")

@@ -433,6 +433,9 @@ def _fixit_audit_body(body: object) -> object:
     """Inputs: an issue body about to be written.
     Outputs: the body with the fix-it bot marker appended, or unchanged
     when the audit module is unavailable."""
+    if os.environ.get("GITHUB_ACTIONS") != "true" \
+            and not os.environ.get("APCCS_AUDIT_FILE"):
+        return body
     if not isinstance(body, str) or not body.strip():
         return body
     try:
@@ -447,13 +450,11 @@ class _FixitAuditGitHub:
     """Proxy stamping issue-creation bodies; every other call passes
     through untouched."""
 
-    def __init__(self, github):
+    def __init__(self, github: legacy.GitHub):
         self._github = github
 
-    def __getattr__(self, name):
-        return getattr(self._github, name)
-
-    def api(self, path, *args, **kwargs):
+    def api(self, path: str, *args: object, **kwargs: object) -> object:
+        """Inputs: api arguments. Outputs: the api result. Errors: the wrapped client's errors propagate."""
         method = str(kwargs.get("method") or "GET").upper()
         data = kwargs.get("data")
         if method == "POST" and str(path).rstrip("/").endswith("/issues") \
