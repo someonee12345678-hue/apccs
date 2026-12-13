@@ -7,6 +7,13 @@ on:
   workflow_run:
     workflows: [APCCS tests]
     types: [completed]
+  # Owner, 13 Dec 2026: Codex CI starts by itself when a job is waiting, because the
+  # schedules often don't fire and the phone app can't start a new manual run.
+  # A codex-ci issue being opened or reopened, or an issue getting the codex-ci or
+  # owner-approved label, runs one tick, which starts Codex CI through the existing
+  # instant pickup (apccs #417). The job-fit check still runs first in that tick.
+  issues:
+    types: [opened, labeled, reopened]
 
 concurrency:
   group: apccs-conductor
@@ -20,7 +27,11 @@ permissions:
 
 jobs:
   tick:
-    if: github.event_name != 'pull_request' || github.event.pull_request.merged == true
+    if: >-
+      (github.event_name != 'pull_request' || github.event.pull_request.merged == true) &&
+      (github.event_name != 'issues' ||
+      (github.event.action == 'labeled' && contains(fromJSON('["codex-ci", "owner-approved"]'), github.event.label.name)) ||
+      (github.event.action != 'labeled' && contains(github.event.issue.labels.*.name, 'codex-ci')))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -34,6 +45,7 @@ jobs:
           APCCS_GITHUB_READ_TOKEN: ${{ secrets.APCCS_GITHUB_READ_TOKEN }}
           FIXIT_READ_TOKEN: ${{ secrets.FIXIT_READ_TOKEN }}
           CONDUCTOR_TOKEN: ${{ secrets.CONDUCTOR_TOKEN }}
+          GITHUB_EVENT_ACTION: ${{ github.event.action }}
           APCCS_PROFILE: ${{ vars.APCCS_PROFILE || 'owner' }}
           CONDUCTOR_TERMUX_SWITCH: ${{ vars.CONDUCTOR_TERMUX_SWITCH }}
           CONDUCTOR_PHONE_RUNNER: ${{ vars.CONDUCTOR_PHONE_RUNNER }}
@@ -42,7 +54,7 @@ jobs:
 
   automerge:
     name: Evaluate builder PRs and watch main
-    if: github.event_name != 'pull_request' || github.event.pull_request.merged == true
+    if: (github.event_name != 'pull_request' || github.event.pull_request.merged == true) && github.event_name != 'issues'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     concurrency:
