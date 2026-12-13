@@ -150,7 +150,8 @@ class AuditTrailTests(unittest.TestCase):
                 "body": "Squash merged by the auto-merge gate.\n\nUNDO: revert",
                 "created_at": "2026-12-11T10:00:00Z"}],
             f"{repo}/commits/": {"check_runs": [
-                {"name": "tests", "status": "completed", "conclusion": "failure"}]},
+                {"name": "tests", "status": "completed", "conclusion": "failure",
+                 "completed_at": "2026-12-11T09:58:00Z"}]},
             f"{repo}/actions/runs": {"workflow_runs": [{
                 "id": 99, "name": "tests", "conclusion": "failure",
                 "actor": {"login": OWNER}, "head_branch": "codex-ci/7",
@@ -212,7 +213,8 @@ class AuditTrailTests(unittest.TestCase):
                 "body": "Squash merged by the auto-merge gate.",
                 "created_at": "2026-12-11T10:00:00Z"}],
             f"{repo}/commits/": {"check_runs": [
-                {"name": "tests", "status": "completed", "conclusion": "failure"}]},
+                {"name": "tests", "status": "completed", "conclusion": "failure",
+                 "completed_at": "2026-12-11T09:58:00Z"}]},
         })
         text = audit.render_trace(audit.fetch_trace(client, "example/apccs", 7))
         self.assertIn("how: gate", text)
@@ -260,6 +262,133 @@ class AuditTrailTests(unittest.TestCase):
         self.assertEqual(fresh.patches, [])
         with self.assertRaises(ValueError):
             audit.upsert_report_issue(fresh, "example/apccs", "  ")
+
+
+
+class AuditReviewTests(unittest.TestCase):
+    def test_455_reviews_independent_of_merge(self) -> None:
+        """Inputs: Open, closed and old pulls. Outputs: New reviews. Errors: Assertions."""
+        since = datetime(2026, 12, 11, tzinfo=timezone.utc)
+        base = "repos/example/apccs"
+        updated = "2026-12-11T09:00:00Z"
+        client = FakeGitHub({
+            f"{base}/commits?": [], f"{base}/issues?": [], f"{base}/actions/runs": {},
+            f"{base}/pulls?state=all": [
+                {"number": 1, "state": "open", "updated_at": updated},
+                {"number": 2, "state": "closed", "updated_at": updated},
+                {"number": 3, "merged_at": "2026-12-01T09:00:00Z", "updated_at": updated},
+                {"number": 4, "updated_at": "2026-12-01T09:00:00Z"}],
+        })
+        for number in (1, 2, 3):
+            client.answers[f"{base}/pulls/{number}/reviews"] = [
+                {"id": 1, "submitted_at": "2026-12-10T23:59:59Z"},
+                {"id": 2, "submitted_at": updated, "user": {"login": OWNER}},
+                {"id": 3, "submitted_at": None}]
+        rows = audit.collect(client, ("example/apccs",), since)
+        self.assertEqual([(r["number"], r["kind"], r["time"]) for r in rows],
+                         [(n, "review", updated) for n in (1, 2, 3)])
+
+    def test_455_results_at_merge_in_collection_and_trace(self) -> None:
+        """Inputs: Check timestamps. Outputs: Same historical results. Errors: Assertions."""
+        client = AuditTrailTests()._fake_client()
+        base = "repos/example/apccs"
+        client.answers[f"{base}/pulls/7/commits"] = []
+        before, after = "2026-12-11T09:55:00Z", "2026-12-11T10:15:00Z"
+        green = dict(name="suite", conclusion="success", status="completed")
+        earlier = dict(green, completed_at=before)
+        later = dict(green, started_at=after, completed_at=after)
+        for runs, expected in (
+            ([earlier], "green"),
+            ([dict(earlier, conclusion="failure"), later], "red (suite)"),
+            ([dict(green, started_at=before, completed_at=after)], "pending"),
+            ([dict(green, started_at=before, status="in_progress")], "pending"),
+            ([later], "missing"), ([green], "missing"), ([], "missing"),
+        ):
+            with self.subTest(expected=expected):
+                client.answers[f"{base}/commits/"] = {"check_runs": runs}
+                rows = audit.collect(client, ("example/apccs",),
+                                     datetime(2026, 12, 11, tzinfo=timezone.utc))
+                merge = next(row for row in rows if row["kind"] == "merge")
+                self.assertEqual(merge["tests"], expected)
+                trace = audit.fetch_trace(client, "example/apccs", 7)
+                self.assertEqual(trace["tests"], expected)
+                if expected != "green":
+                    self.assertIn("Trace:", audit.render_report(rows))
+
+    def test_455_scheduled_scripts_load_hooks_and_respect_stop(self) -> None:
+        """Inputs: Script invocations, stub clients. Outputs: One pass unless paused. Errors: Assertions."""
+        import os
+        import runpy
+        import sys
+        from unittest.mock import patch
+        import apccs2_conductor as conductor
+        import apccs2_fixit_loop as loop
+
+        with patch.dict(os.environ, GITHUB_ACTIONS="true", APCCS_PROFILE="owner"), \
+                patch("subprocess.run", side_effect=AssertionError("unexpected external call")):
+            for paused in (True, False):
+                path = conductor.__file__
+                with patch.dict(sys.modules), patch.object(sys, "argv", [path, "--scheduled"]), \
+                        patch.object(conductor.ConductorLedger, "load", autospec=True,
+                                     side_effect=lambda ledger, create: ledger), \
+                        patch.object(conductor, "_before_audit_tick",
+                                     return_value={"paused": paused, "message": "test"}), \
+                        patch.object(conductor.ConductorLedger, "publish") as publish, \
+                        patch.object(conductor, "audit_pass", return_value={"added": 2}) as collect:
+                    sys.modules.pop("apccs2_fixit", None)
+                    with self.assertRaises(SystemExit) as result:
+                        runpy.run_path(path, run_name="__main__")
+                    self.assertEqual(result.exception.code, 0)
+                    self.assertEqual(collect.call_count, int(not paused))
+                    if not paused:
+                        self.assertTrue(collect.call_args.args[0].scheduled)
+                        publish.assert_called_once()
+            path = loop.__file__
+            with patch.dict(sys.modules), patch.object(sys, "argv", [path, "--scheduled"]), \
+                    patch.object(loop, "sweep") as sweep:
+                sys.modules.pop("apccs2_fixit", None)
+                with self.assertRaises(SystemExit):
+                    runpy.run_path(path, run_name="__main__")
+                sweep.assert_called_once()
+                self.assertTrue(sweep.call_args.args[0].scheduled)
+
+    def test_455_writers_and_factory_cli(self) -> None:
+        """Inputs: Fake Actions writes. Outputs: Stamped prose, unchanged triggers. Errors: Assertions."""
+        import os
+        import runpy
+        import sys
+        from unittest.mock import Mock, patch
+        import apccs2_conductor as conductor
+        import apccs2_fixit_loop as loop
+        import apccs2_factory as factory
+
+        client = Mock()
+        client.api.return_value = {"number": 9}
+        with patch.dict(os.environ, GITHUB_ACTIONS="true", GITHUB_REPOSITORY="example/apccs",
+                        GITHUB_RUN_ID="123", GITHUB_SERVER_URL="https://github.com"):
+            self.assertIn("<!-- bot: conductor " + RUN, conductor.audit_comment_body("status"))
+            self.assertEqual(conductor.audit_comment_body(conductor.MARKER), conductor.MARKER)
+            loop.queue_opencode(client, dict(repo="apccs", pr=7, head="a" * 40, url=RUN))
+            calls = client.api.call_args_list
+            self.assertIn("<!-- bot: fixit " + RUN, calls[0].kwargs["data"]["body"])
+            self.assertEqual(calls[1].kwargs["data"]["body"], "/oc")
+            path = str(Path(factory.__file__).with_name("apccs2_factory_cli.py"))
+            verdict = factory.Verdict("red", "code", "tests", "fake error")
+            with patch.object(sys, "argv", [path, "repair", "--repair-cmd", "demo"]), \
+                    patch.object(factory, "load_spec", return_value={}), \
+                    patch.object(factory, "Factory") as build:
+                build.return_value.repo_dir = Path.cwd()
+                runner = build.return_value.runner
+                runner.return_value = factory.StepResult("demo", 0, "")
+                build.return_value.check.return_value = verdict
+                with self.assertRaises(SystemExit):
+                    runpy.run_path(path, run_name="__main__")
+                prompts = [call.args[0][-1] for call in runner.call_args_list
+                           if call.args[0][0] == "demo"]
+                self.assertTrue(prompts)
+                self.assertIn("Bot: factory-repair " + RUN, prompts[0])
+                self.assertIn("<!-- bot: factory-repair " + RUN,
+                              factory.repair_prompt("task", verdict, True))
 
 
 if __name__ == "__main__":

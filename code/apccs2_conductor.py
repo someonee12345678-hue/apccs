@@ -1730,7 +1730,9 @@ def audit_pass(github: ConductorGitHub) -> dict:
     result = apccs2_audit.collect_and_append(client, audit_file)
     events = apccs2_audit.load_events(audit_file)
     traces = {}
-    for row in events:
+    for row in reversed(events):
+        if len(traces) >= 20:
+            break
         if row.get("kind") == "merge" and str(row.get("tests") or "").startswith(
                 ("red", "missing", "pending")):
             try:
@@ -1763,8 +1765,15 @@ def tick(github: ConductorGitHub, ledger: ConductorLedger, milestones: list[dict
     if os.environ.get("GITHUB_ACTIONS") != "true" \
             and not os.environ.get("APCCS_AUDIT_FILE"):
         return outcome
+    hour = now.astimezone(timezone.utc).strftime("%Y-%m-%dT%H")
+    if ledger.data.get("audit_hour") == hour:
+        return outcome
     try:
-        outcome["audit"] = audit_pass(github)
+        report = audit_pass(github)
+        ledger.data.update(audit_hour=hour, audit=report)
+        ledger.publish()
+        outcome["audit"] = report
     except Exception as error:  # audit must never break the tick
         outcome["audit"] = {"error": type(error).__name__}
+        print(f"Audit unavailable ({type(error).__name__}).")
     return outcome

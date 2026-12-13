@@ -342,6 +342,23 @@ def _record(repo: str, kind: str, when: str, event: dict, **extra) -> dict:
 
 # -------------------------------------------------------------- collector
 
+def _updated_pulls(client, base, since):
+    # Pulls has no "since" parameter. The descending update order lets
+    # us stop at the first older row, including for still-open reviews.
+    page = 1
+    while True:
+        rows = _get(client, f"{base}/pulls?state=all&sort=updated&direction=desc"
+                            f"&per_page=100&page={page}")
+        for pull in rows:
+            updated = _instant(pull.get("updated_at"))
+            if updated and updated < since:
+                return
+            yield pull
+        if len(rows) < 100:
+            return
+        page += 1
+
+
 def collect(client: object, repos: tuple[str, ...]=DEFAULT_REPOS, since: datetime | None = None,
             now: datetime | None = None, max_issues: int = 100) -> list[dict]:
     """Inputs: an injectable client, repositories and the start of the
@@ -357,7 +374,7 @@ def collect(client: object, repos: tuple[str, ...]=DEFAULT_REPOS, since: datetim
     since_iso = _iso(since)
     events: list[dict] = []
     for repo in repos:
-        if not isinstance(repo, str) or "/" not in repo:
+        if not isinstance(repo, str) or not re.fullmatch(r"[\w.-]+/[\w.-]+", repo):
             raise ValueError(f"bad repository name: {repo!r}")
         base = f"repos/{repo}"
         for commit in _pages(client, f"{base}/commits?sha=main&since={since_iso}"):
@@ -370,12 +387,20 @@ def collect(client: object, repos: tuple[str, ...]=DEFAULT_REPOS, since: datetim
                 commit=commit.get("sha"), source_id=commit.get("sha") or "",
                 summary=(detail.get("message") or "").splitlines()[0][:160]
                 if detail.get("message") else ""))
-        pulls = _pages(client, f"{base}/pulls?state=closed&sort=updated&direction=desc")
-        for pull in pulls:
+        for pull in _updated_pulls(client, base, since):
+            number = pull["number"]
+            for review in _pages(client, f"{base}/pulls/{number}/reviews"):
+                when = review.get("submitted_at") or ""
+                if (submitted := _instant(when)) and submitted >= since:
+                    events.append(_record(
+                        repo, "review", when,
+                        {"author": _login(review.get("user")),
+                         "body": review.get("body") or ""},
+                        number=number, source_id=f"review-{review.get('id')}",
+                        summary=review.get("state") or ""))
             merged_at = _instant(pull.get("merged_at"))
             if merged_at is None or merged_at < since:
                 continue
-            number = pull["number"]
             detail = _get(client, f"{base}/pulls/{number}")
             files = [row.get("filename") for row in
                      _pages(client, f"{base}/pulls/{number}/files") if row.get("filename")]
@@ -393,17 +418,8 @@ def collect(client: object, repos: tuple[str, ...]=DEFAULT_REPOS, since: datetim
                 writer_class=classify(writer_event), merged_by=merger,
                 merger_class="bot:gate" if gate else classify({"author": merger}),
                 merge_how="gate" if gate else "tap",
-                tests=tests_state(client, repo, (detail.get("head") or {}).get("sha") or ""),
+                tests=tests_state(client, repo, (detail.get("head") or {}).get("sha"), merged_at),
                 issue_ref=issue_ref(detail.get("body") or "", head)))
-            for review in _pages(client, f"{base}/pulls/{number}/reviews"):
-                when = review.get("submitted_at") or ""
-                if _instant(when) and _instant(when) >= since:
-                    events.append(_record(
-                        repo, "review", when,
-                        {"author": _login(review.get("user")),
-                         "body": review.get("body") or ""},
-                        number=number, source_id=f"review-{review.get('id')}",
-                        summary=review.get("state") or ""))
         issues = _pages(client, f"{base}/issues?state=all&sort=updated&direction=desc"
                                 f"&since={since_iso}")[:max_issues]
         for issue in issues:
@@ -428,9 +444,7 @@ def collect(client: object, repos: tuple[str, ...]=DEFAULT_REPOS, since: datetim
                         repo, "label", when, {"author": _login(entry.get("actor"))},
                         number=number, source_id=f"event-{entry.get('id')}",
                         summary=f"{entry['event']} {label}".strip()))
-        runs = _get(client, f"{base}/actions/runs?per_page=100"
-                            f"&created=%3E%3D{since_iso[:10]}")
-        for run in (runs.get("workflow_runs") or []) if isinstance(runs, dict) else []:
+        for run in _pages(client, f"{base}/actions/runs?created=%3E%3D{since_iso}"):
             when = run.get("created_at") or ""
             if _instant(when) and _instant(when) >= since:
                 events.append(_record(
@@ -508,8 +522,11 @@ def collect_and_append(client: object, path: str | Path, repos: tuple[str, ...]=
     runs by actions/cache or as a run artifact; it is never committed. Errors: client and write failures propagate; nothing is guessed."""
     existing = load_events(path)
     if since is None and existing:
-        newest = max((_instant(row.get("time")) for row in existing), default=None)
-        since = newest
+        # Revisit a short interval for events indexed during the previous run.
+        newest = max((at for row in existing if (at := _instant(row.get("time")))),
+                     default=None)
+        if newest:
+            since = min(newest, now or datetime.now(timezone.utc)) - timedelta(minutes=5)
     events = collect(client, repos, since=since, now=now)
     added = append_events(path, events)
     return {"added": added, "total": len(load_events(path)),
@@ -518,24 +535,52 @@ def collect_and_append(client: object, path: str | Path, repos: tuple[str, ...]=
 
 # ------------------------------------------------------------------ trace
 
-def tests_state(client: object, repo: str, sha: str) -> str:
-    """Inputs: client, repository and a commit SHA.
-    Outputs: "green", "red (<names>)", "pending" or "missing" from the
-    commit's check runs. Errors: client failures propagate."""
-    if not sha:
+def tests_state(client: object, repo: str, sha: str | None,
+                merged_at: datetime | None) -> str:
+    """Inputs: GitHub client, PR head and merge instant.
+    Outputs: The last attempt per check at merge, or missing without evidence.
+    Errors: API failures propagate. Later attempts cannot rewrite history.
+    """
+    if not sha or not merged_at:
         return "missing"
-    data = _get(client, f"repos/{repo}/commits/{sha}/check-runs?per_page=100")
-    runs = data.get("check_runs") or [] if isinstance(data, dict) else []
-    if not runs:
-        return "missing"
-    failed = [run.get("name") or "check" for run in runs
-              if run.get("conclusion") in ("failure", "timed_out", "cancelled",
-                                           "action_required", "startup_failure")]
+    path = f"repos/{repo}/commits/{sha}/check-runs?filter=all&per_page=100"
+    latest = {}
+    page = 1
+    while True:
+        data = _get(client, f"{path}&page={page}")
+        runs = data.get("check_runs") or []
+        for run in runs:
+            finished = _instant(run.get("completed_at"))
+            started = _instant(run.get("started_at")) or _instant(run.get("created_at"))
+            when = started or finished
+            if when and when > merged_at:
+                continue
+            key = ((run.get("app") or {}).get("id"), run.get("name") or "check")
+            order = (when or datetime.min.replace(tzinfo=timezone.utc), run.get("id") or 0)
+            if key in latest and order <= latest[key][0]:
+                continue
+            if not when or (not finished and run.get("status") == "completed"):
+                state = "missing"
+            elif not finished or finished > merged_at:
+                state = "pending"
+            elif run.get("conclusion") == "success":
+                state = "green"
+            elif run.get("conclusion") in ("failure", "timed_out", "cancelled", "stale",
+                                          "action_required", "startup_failure"):
+                state = "red"
+            else:
+                state = "missing"
+            latest[key] = order, state
+        if len(runs) < 100:
+            break
+        page += 1
+    failed = {key[1] for key, (_, state) in latest.items() if state == "red"}
     if failed:
-        return "red (" + ", ".join(sorted(set(failed))) + ")"
-    if any(run.get("status") != "completed" for run in runs):
+        return "red (" + ", ".join(sorted(failed)) + ")"
+    states = {state for _, state in latest.values()}
+    if "pending" in states:
         return "pending"
-    return "green"
+    return "green" if states == {"green"} else "missing"
 
 
 def issue_ref(body: str, branch: str = "") -> int | None:
@@ -592,7 +637,7 @@ def fetch_trace(client: object, repo: str, ref: str | int) -> dict:
     gate-or-tap, tests at the head commit, each commit's writer and run
     link, files changed, starting issue, and same-file merges from the
     prior 48 hours. Errors: ValueError/AuditError when not found."""
-    if not isinstance(repo, str) or "/" not in repo:
+    if not isinstance(repo, str) or not re.fullmatch(r"[\w.-]+/[\w.-]+", repo):
         raise ValueError(f"bad repository name: {repo!r}")
     base = f"repos/{repo}"
     if str(ref).isdigit():
@@ -650,7 +695,7 @@ def fetch_trace(client: object, repo: str, ref: str | int) -> dict:
             "merge_how": "gate" if gate else "tap",
             "merger_class": "bot:gate" if gate else classify({"author": merger}),
             "writer_class": classify(writer_event), "branch": head,
-            "tests": tests_state(client, repo, head_sha), "commits": commits,
+            "tests": tests_state(client, repo, head_sha, merged_at), "commits": commits,
             "files": files, "issue_ref": issue_ref(detail.get("body") or "", head),
             "others": others}
 
@@ -720,7 +765,7 @@ def upsert_report_issue(client: object, repo: str, body: str, lane: str = "condu
     the rendered body. Outputs: {"action": "created"|"edited", "number",
     "url"} for the one open issue titled "Audit trail (auto)" — its body
     is edited in place; this never posts a comment. Errors: ValueError on bad repo/body; client failures propagate."""
-    if not isinstance(repo, str) or "/" not in repo:
+    if not isinstance(repo, str) or not re.fullmatch(r"[\w.-]+/[\w.-]+", repo):
         raise ValueError(f"bad repository name: {repo!r}")
     if not isinstance(body, str) or not body.strip():
         raise ValueError("report body must be non-empty text")
