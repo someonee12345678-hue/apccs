@@ -1,0 +1,10 @@
+--- a/.github/workflows/conductor.yml
++++ b/.github/workflows/conductor.yml
+@@ -30,2 +30,7 @@
+           persist-credentials: false
++      - uses: actions/cache@v4
++        with:
++          path: ${{ runner.temp }}/apccs-audit.jsonl
++          key: apccs-audit-${{ github.run_id }}-${{ github.run_attempt }}
++          restore-keys: apccs-audit-
+       - name: Advance the build queue
