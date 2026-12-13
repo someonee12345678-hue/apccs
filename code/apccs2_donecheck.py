@@ -535,3 +535,136 @@ def issue_number(pull: dict) -> int | None:
             r"\s+#([1-9][0-9]*)\b", body))
         return int(branch[1]) if not matches or matches == {branch[1]} else None
     return _before_muse_issue_number(pull)
+
+
+# An instruction to run a tool or leave files untouched is not an instruction
+# to edit those files. Keep immutable GitHub evidence local to this assessment.
+import ast
+import sys
+from contextvars import ContextVar
+from functools import cache
+
+_assessment = ContextVar("donecheck_assessment", default=None)
+_assess_changes = assess_pull
+_diff_evidence = evidence_for
+
+
+def _prefix_size(path, read):
+    old = read(path, False)
+    return len(old) if read(path, True).startswith(old) else None
+
+
+def _scope_evidence(item, context):
+    from apccs2_automerge_rules import blob_reader
+
+    github, pull, changes = context
+    if not changes or len(changes) != pull.get("changed_files"):
+        return []
+    scope, _, extra = item.partition(". ")
+    forbidden = re.findall(r"`([^`]+)`", scope)
+    if not forbidden:
+        return []
+    for change in changes:
+        for key in ("filename", "previous_filename"):
+            path = change.get(key, "")
+            if any(path.startswith(name) if name.endswith("/") else path == name
+                   for name in forbidden):
+                return []
+    proof = ["Complete changed-file list"]
+    if extra:
+        if not re.fullmatch(r"Conductor changes are an appended block only"
+                            r"(?:, and never in #\d+'s `request_revert` area)?\.", extra):
+            return []
+        path = "code/apccs2_conductor.py"
+        for change in changes:
+            if path in (change.get("filename"), change.get("previous_filename")):
+                if change.get("status") != "modified":
+                    return []
+                size = _prefix_size(path, blob_reader(github, pull))
+                if size is None:
+                    return []
+                proof.append(f"{path} · {size} original bytes unchanged")
+    return proof
+
+
+def _suite_evidence(context):
+    from apccs2_automerge_rules import blob_reader
+
+    github, pull, changes = context
+    sha = pull["head"]["sha"]
+    if not changes or len(changes) != pull.get("changed_files"):
+        return []
+    runs = github.request("GET", "actions/workflows/apccs-tests.yml/runs?"
+                          f"head_sha={sha}&event=pull_request&per_page=1")["workflow_runs"]
+    if not runs or runs[0].get("head_sha") != sha or runs[0].get("conclusion") != "success":
+        return []
+    if not _stdlib_only(changes, cache(blob_reader(github, pull))):
+        return []
+    return [f"APCCS tests run {runs[0]['id']} at {sha[:12]}", "Python import check"]
+
+
+def _stdlib_only(changes, read):
+    for change in changes:
+        path = change["filename"]
+        if not path.endswith(".py") or change["status"] == "removed":
+            continue
+        tree = ast.parse(read(path, True))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                names = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom) and not node.level and node.module:
+                names = [node.module]
+            else:
+                continue
+            for name in names:
+                root = name.partition(".")[0]
+                if root in sys.stdlib_module_names or root == "__main__":
+                    continue
+                # Verify a repository module by its blob, never by importing PR code.
+                if not root.startswith(("apccs", "test_apccs")) or not read(f"code/{root}.py", True):
+                    return False
+    return True
+
+
+def evidence_for(item: str, files: dict, description: str, title: str,
+                 codes: set[str]) -> list[str]:
+    """Inputs: Requirement, diff and optional trusted GitHub assessment.
+    Outputs: Evidence from the applicable source. Errors: Missing proof fails closed.
+    """
+    context = _assessment.get()
+    if item.startswith("Touch nothing under "):
+        return _scope_evidence(item, context) if context else []
+    if re.fullmatch(r'`python3 (?:-I )?tools/run_all_tests\.py` prints "SAFE TO MERGE"\. Stdlib only\.', item):
+        return _suite_evidence(context) if context else []
+    draft = re.fullmatch(r'One draft PR titled "([^"]+)"\. It waits for the Owner\'s merge tap\.', item)
+    if draft:
+        if context and context[1].get("draft") is True and title == draft[1]:
+            return ["GitHub draft state and exact PR title"]
+        return []
+    proof = _diff_evidence(item, files, description, title, codes)
+    # A report about failed tests is a feature, too. Require all its words in
+    # the implementation AND an asserted report test, not just PR prose.
+    feature = re.match(r"^\*\*(\w+)\.\*\*", item)
+    if (feature and words(feature[1]) and not PATH.search(item)
+            and re.search(r"\b(?:red|missing|failed|pending) tests\b", item, re.I)
+            and not re.search(r"\b(?:add|write|include|new)\b.{0,30}\btests?\b", item, re.I)):
+        reports = [path for path in codes if not TEST_PATH.search(path)
+                   and words(item) <= files[path]["words"] | words(path)]
+        assertions = [f"{path} · {name}" for path in files
+                      for name, lines in files[path]["tests"] if lines and words(feature[1]) <= words(name)]
+        return reports + assertions if reports and assertions else []
+    return proof
+
+
+def assess_pull(github: object, repo: str, pull: dict, files: list[dict], *,
+                dry_run: bool = False, stopped: bool = False, profile: str = "owner") -> dict:
+    """Inputs: Existing done-check inputs with a GitHub client and PR revision.
+    Outputs: The original assessment with metadata evidence available to its rules.
+    Errors: GitHub read failures block assessment and never leak state to another PR.
+    """
+    token = _assessment.set((github, pull, files))
+    try:
+        return _assess_changes(github, repo, pull, files, dry_run=dry_run,
+                               stopped=stopped, profile=profile)
+    finally:
+        _assessment.reset(token)
