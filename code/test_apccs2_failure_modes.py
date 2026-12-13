@@ -355,5 +355,30 @@ class ReviewFixTests(unittest.TestCase):
         self.assertEqual(trace["error_lines"], ["Auto-merge gate / Evaluate open PRs: failure"])
 
 
+class SignatureLineTests(unittest.TestCase):
+    """Inputs: Fake Conductor GitHub objects. Outputs: Assertions on the #462
+    review fix. Errors: A failed assertion exits non-zero."""
+
+    def test_462_signature_without_error_words_is_kept(self) -> None:
+        """Inputs: A failed run whose log says Codex usage out. Outputs: The
+        codex-usage-out mode. Errors: Assertions."""
+
+        class Hub:
+            def api(self, path: str, **kwargs: object) -> dict:
+                """Inputs: The fake call. Outputs: Canned GitHub data. Errors: None."""
+                return {"jobs": [{"name": "Codex CI", "conclusion": "failure", "steps": [
+                    {"name": "Run Codex", "conclusion": "failure"}]}]}
+
+            def gh(self, *args: str, **kwargs: object) -> str:
+                """Inputs: The fake call. Outputs: Canned log text. Errors: None."""
+                return "Starting Codex\nCodex usage out until Dec 17\nProcess completed with exit code 1.\n"
+
+        run = {"id": 9, "name": "Codex CI", "conclusion": "failure",
+               "created_at": "2026-12-13T07:31:48Z"}
+        trace = fm._run_trace("o/Workflows", run, fm.ConductorClient(Hub()))
+        self.assertIn("Codex usage out until Dec 17", trace["error_lines"])
+        self.assertEqual(fm.code(trace, fm.load_modes()), "codex-usage-out")
+
+
 if __name__ == "__main__":
     unittest.main()
