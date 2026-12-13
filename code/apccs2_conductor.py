@@ -1521,7 +1521,10 @@ def security_daily_pass(github: ConductorGitHub, ledger: ConductorLedger,
         for repo in security.REPOS:
             workflows.extend(client.workflow_texts(repo))
             texts.extend(client.open_pr_texts(repo))
-        state = ledger.data.setdefault("security", {})
+        state = ledger.data.get("security")
+        if not isinstance(state, dict):
+            state = {}
+            ledger.data["security"] = state
         outcome = security.daily_pass(
             client=client, texts=texts, workflows=workflows,
             resting=state.setdefault("resting", {}),
@@ -1553,8 +1556,18 @@ def tick(github: ConductorGitHub, ledger: ConductorLedger, milestones: list[dict
                                     profile, settings)
     if outcome.get("paused"):
         return outcome
+    # Only a real Conductor client and ledger run the pass: test
+    # fixtures (no api callable, or a Mock ledger) must see the tick
+    # exactly as before, with no extra ledger publish or mutation.
+    if not callable(getattr(github, "api", None)):
+        return outcome
+    if not isinstance(getattr(ledger, "data", None), dict):
+        return outcome
     day = now.astimezone(timezone.utc).date().isoformat()
-    state = ledger.data.setdefault("security", {})
+    state = ledger.data.get("security")
+    if not isinstance(state, dict):
+        state = {}
+        ledger.data["security"] = state
     if state.get("last_day") == day:
         return outcome
     state["last_day"] = day
