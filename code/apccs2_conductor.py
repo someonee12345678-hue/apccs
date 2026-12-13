@@ -1224,7 +1224,7 @@ def instant_codex_dispatch(github: ConductorGitHub, event_name: str = "",
     if codex_run_busy(github.runs(WORKFLOWS, "codex-ci.yml")):
         return None
     github.api(f"repos/{WORKFLOWS}/actions/workflows/codex-ci.yml/dispatches",
-               method="POST", token=getattr(github, "cross_token", None),
+               method="POST", token=github.cross_token,
                data={"ref": "main", "inputs": {"dry_run": "false"}})
     return target["number"]
 
@@ -1275,7 +1275,7 @@ def muse_handoff(github: ConductorGitHub, issue: dict, data: dict) -> dict | Non
             f"a draft pull request there. Reply here and on apccs #{number} "
             f"with the pull request link.\n\n---\n{card['body']}")
     job = github.api(f"repos/{OPENCODE}/issues", method="POST",
-                     token=getattr(github, "cross_token", None),
+                     token=github.cross_token,
                      data={"title": f"Muse build: apccs #{number}, "
                                     f"{issue.get('title', '')}"[:240],
                            "body": body, "labels": ["for-muse"]})
@@ -1320,7 +1320,7 @@ def publish_stall_cards(github: ConductorGitHub, ledger: ConductorLedger,
     fresh = [card for card in cards if card["key"] not in alerted]
     for card in fresh:
         alerted[card["key"]] = now.isoformat()
-        issue = getattr(ledger, "issue", None)
+        issue = ledger.issue
         if issue and hasattr(github, "api"):
             github.api(f"{HOME}/issues/{issue}/comments", method="POST",
                        data={"body": f"@{OWNER} {card['title']}\n"
@@ -1468,6 +1468,11 @@ def tick(github: ConductorGitHub, ledger: ConductorLedger, milestones: list[dict
     outcome = _before_instant_tick(github, ledger, milestones, now, profile, settings)
     if outcome.get("paused") or not hasattr(github, "api") \
             or not hasattr(github, "runs"):
+        return outcome
+    if github.stops() or github.stop_file():
+        # A STOP that appeared during the tick (or that the wrapped tick
+        # did not report) must not read or queue instant work.
+        outcome["paused"] = True
         return outcome
     changed = False
     if not str(outcome.get("message", "")).endswith("on codex"):

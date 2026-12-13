@@ -67,6 +67,10 @@ class Fake:
             return self.comments(scan.HOME_REPO, 1)
         if path.endswith("?state=all"):
             return self.oc if path.startswith(scan.SWEEP) else self.home
+        if "labels=codex-ci" in path:
+            return [row for row in self.home if "codex-ci" in scan.labels(row)]
+        if "labels=muse" in path:
+            return [row for row in self.home if "muse" in scan.labels(row)]
         raise AssertionError(path)
 
     def api(self, path: str, method: str="GET", data: dict | None=None, **kwargs: object) -> dict | None:
@@ -78,6 +82,8 @@ class Fake:
             return {"content": base64.b64encode(self.csv.encode())}
         if "/pulls/" in path:
             return {"merged": path.endswith("/2"), "state": "closed"}
+        if path.endswith("/runs?per_page=10"):
+            return {"workflow_runs": []}
         self.writes.append((method, path, data))
         if path == scan.HOME + "/labels":
             self.labels.add(data["name"])
@@ -98,6 +104,8 @@ class Fake:
             self.home[0]["labels"].remove({"name": path.split("/")[-1]})
         elif method == "PATCH":
             self.issue(int(path.split("/")[-1])).update(data)
+        elif path.endswith("/dispatches"):
+            return {}
         else:
             raise AssertionError(path)
 
@@ -295,7 +303,7 @@ class JobFit(unittest.TestCase):
         client.pages = fake.pages
         client.api = fake.api
         client.issue = fake.issue
-        client.stops = Mock(side_effect=[[1], []])
+        client.stops = Mock(side_effect=[[1], [1], [], []])
         client.stop_file = Mock(return_value=False)
         client.telemetry = Mock(return_value=({}, False))
         with patch.object(conductor, "_before_fit_tick", return_value={"paused": False}):
