@@ -360,5 +360,67 @@ class JobFit(unittest.TestCase):
         fit_scan.assert_not_called()
 
 
+class OwnerApprovalTests(unittest.TestCase):
+    """Inputs: Synthetic held jobs. Outputs: Assertions on the owner-approved
+    label. Errors: A failed assertion exits non-zero."""
+
+    def held(self, *tags: str) -> dict:
+        """Inputs: tags. Outputs: A job that changes a workflow file.
+        Errors: None."""
+        return task("Change `.github/workflows/conductor.yml` so the tick runs.", *tags)
+
+    def client(self, issue: dict, events: list) -> Fake:
+        """Inputs: issue, events. Outputs: A Fake that serves issue events.
+        Errors: None."""
+        client = Fake(issue)
+        base = client.pages
+
+        def pages(path: str, *args: object, **kwargs: object) -> list:
+            """Inputs: path. Outputs: Events or the base fixture rows. Errors: None."""
+            return events if path.endswith("/events") else base(path, *args, **kwargs)
+
+        client.pages = pages
+        return client
+
+    def event(self, kind: str, login: str, app: object=None) -> dict:
+        """Inputs: kind, login, app. Outputs: One label event. Errors: None."""
+        return {"event": kind, "label": {"name": scan.OWNER_APPROVED},
+                "actor": {"login": login}, "performed_via_github_app": app}
+
+    def test_owner_label_sends_held_workflow_job_to_codex(self) -> None:
+        """Inputs: Owner-labelled job. Outputs: READY. Errors: Assertions."""
+        plain = self.held()
+        result = scan.verdict(self.client(plain, []), plain, "codex", [])[1]
+        self.assertNotEqual(result["verdict"], "READY")
+        self.assertTrue(any(m["kind"] == "protected" for m in result["missing"]))
+        issue = self.held(scan.OWNER_APPROVED)
+        client = self.client(issue, [self.event("labeled", scan.OWNER)])
+        result = scan.verdict(client, issue, "codex", [])[1]
+        self.assertEqual(result["verdict"], "READY")
+        self.assertIn("Owner approved", result["line"])
+
+    def test_label_by_anyone_else_or_an_app_does_not_count(self) -> None:
+        """Inputs: Labels from a bot, an app and a removed label. Outputs: Not READY.
+        Errors: Assertions."""
+        issue = self.held(scan.OWNER_APPROVED)
+        for events in ([self.event("labeled", "github-actions[bot]")],
+                       [self.event("labeled", scan.OWNER, {"slug": "some-app"})],
+                       [self.event("labeled", scan.OWNER), self.event("unlabeled", scan.OWNER),
+                        self.event("labeled", "someone-else")],
+                       []):
+            result = scan.verdict(self.client(issue, events), issue, "codex", [])[1]
+            self.assertNotEqual(result["verdict"], "READY", events)
+
+    def test_owner_label_never_waives_an_unavailable_lane(self) -> None:
+        """Inputs: Owner-labelled job while Codex is out. Outputs: Not READY.
+        Errors: Assertions."""
+        issue = self.held(scan.OWNER_APPROVED)
+        client = self.client(issue, [self.event("labeled", scan.OWNER)])
+        out = dict(fit.lane_supply("codex"), status="out")
+        with patch.object(fit, "lane_supply", return_value=out):
+            result = scan.verdict(client, issue, "codex", [])[1]
+        self.assertNotEqual(result["verdict"], "READY")
+
+
 if __name__ == "__main__":
     unittest.main()
