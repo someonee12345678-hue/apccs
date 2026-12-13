@@ -90,3 +90,12 @@ CI uses. Where this aims to do better than those products:
 
 - Failure log and escalate-after-3: issue #398. Before-job fit check: issue #399.
 - Codex fix loop it builds on: `tools/ci/codex_fix_loop.py` (PR #389).
+
+## Audit markers for repairs
+
+Run repairs from a full checkout with
+`python3 code/apccs2_factory_cli.py repair --repair-cmd "<command>"`.
+This entry point imports the whole factory before starting the repair loop.
+In Actions the first and resumed prompts both include the run link, commit
+trailer and PR marker. The older standalone `apccs2_factory.py` exits before
+loading those additions. The single-file `check` template needs no repair prompt.

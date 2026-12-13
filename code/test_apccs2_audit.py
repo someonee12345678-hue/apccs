@@ -1,0 +1,395 @@
+"""Tests for apccs #423: the audit trail (markers, classifier, collector,
+trace and report).
+
+Inputs: made-up events and a fake GitHub client; no network, no token.
+Outputs: unittest results and the canary line.
+Errors: any failed check exits non-zero.
+"""
+
+from __future__ import annotations
+
+import json
+import tempfile
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+
+import apccs2_audit as audit
+
+OWNER = audit.OWNER
+RUN = "https://github.com/example/apccs/actions/runs/123"
+
+
+class FakeGitHub:
+    """Inputs: canned REST answers keyed by path prefix.
+    Outputs: the canned answer for the longest matching prefix."""
+
+    def __init__(self, answers: dict):
+        self.answers = answers
+        self.posts: list = []
+        self.patches: list = []
+
+    def get(self, path: str) -> object:
+        """Inputs: a fake GitHub path and data. Outputs: the canned answer. Errors: KeyError on an unlisted path."""
+        matches = [key for key in self.answers if path.startswith(key)]
+        if not matches:
+            raise AssertionError(f"unexpected GET {path}")
+        return self.answers[max(matches, key=len)]
+
+    def post(self, path: str, data: dict) -> object:
+        """Inputs: a fake GitHub path and data. Outputs: the canned answer. Errors: KeyError on an unlisted path."""
+        self.posts.append((path, data))
+        return {"number": 900, "html_url": "https://github.com/example/apccs/issues/900"}
+
+    def patch(self, path: str, data: dict) -> object:
+        """Inputs: a fake GitHub path and data. Outputs: the canned answer. Errors: KeyError on an unlisted path."""
+        self.patches.append((path, data))
+        return {"html_url": "https://github.com/example/apccs/issues/901"}
+
+
+def _merge_pull(number=7, merged_at="2026-12-11T10:00:00Z", branch="codex-ci/7",
+                body="Closes #42\n\n<!-- bot: codex " + RUN + " -->"):
+    return {"number": number, "title": "Made-up change", "body": body,
+            "merged_at": merged_at, "merge_commit_sha": "a" * 40,
+            "user": {"login": OWNER}, "merged_by": {"login": OWNER},
+            "head": {"ref": branch, "sha": "b" * 40}}
+
+
+class AuditTrailTests(unittest.TestCase):
+    print("Canary check: AUDIT = BOT -> owner")
+
+    def test_423_marker_shapes(self) -> None:
+        """Inputs: made-up audit fixtures. Outputs: assertions on the audit behaviour. Errors: assertion failure."""
+        stamp = audit.marker("muse", RUN)
+        self.assertEqual(stamp["trailer"], f"Bot: muse {RUN}")
+        self.assertEqual(stamp["comment"], f"<!-- bot: muse {RUN} -->")
+        self.assertEqual(audit.append_trailer("Subject", "conductor", RUN),
+                         f"Subject\n\nBot: conductor {RUN}\n")
+        self.assertIn("<!-- bot: fixit", audit.with_marker("hello", "fixit", RUN))
+        already = audit.with_marker("hello", "fixit", RUN)
+        self.assertEqual(audit.with_marker(already, "other", RUN), already)
+
+    def test_423_marker_bad_input(self) -> None:
+        """Inputs: made-up audit fixtures. Outputs: assertions on the audit behaviour. Errors: assertion failure."""
+        for lane, url in [("", RUN), ("Bad Lane", RUN), ("muse", "has space"),
+                          (None, RUN), ("muse", 42)]:
+            with self.assertRaises(ValueError):
+                audit.marker(lane, url)
+        with self.assertRaises(ValueError):
+            audit.classify("not a dict")
+        with self.assertRaises(ValueError):
+            audit.with_marker(None, "muse")
+
+    def test_423_trailer_wins_over_rules(self) -> None:
+        """Inputs: made-up audit fixtures. Outputs: assertions on the audit behaviour. Errors: assertion failure."""
+        event = {"author": OWNER, "branch": "claude/9",
+                 "message": f"Work\n\nBot: muse {RUN}\n"}
+        self.assertEqual(audit.classify(event), "bot:muse")
+        comment = {"author": "github-actions[bot]",
+                   "body": f"done\n\n<!-- bot: conductor {RUN} -->"}
+        self.assertEqual(audit.classify(comment), "bot:conductor")
+
+    def test_423_codex_ci_branch_from_owner_is_bot_codex(self) -> None:
+        """Inputs: made-up audit fixtures. Outputs: assertions on the audit behaviour. Errors: assertion failure."""
+        self.assertEqual(audit.classify({"author": OWNER, "branch": "codex-ci/423"}),
+                         "bot:codex")
+        self.assertEqual(audit.classify({"author": OWNER, "branch": "muse/apccs-423"}),
+                         "bot:muse")
+        self.assertEqual(audit.classify({"author": "github-actions[bot]"}),
+                         "bot:github-actions")
+        self.assertEqual(audit.classify({"author": OWNER,
+                                         "body": "Taken by Codex CI, run 1"}), "bot:codex")
+        self.assertEqual(audit.classify({"author": OWNER,
+                                         "body": "notes\n\n---\n_Generated by [Claude Code](x)_"}),
+                         "bot:claude")
+        self.assertEqual(audit.classify(
+            {"author": OWNER, "body": "Squash merged by the auto-merge gate.\n\nUNDO: ..."}),
+            "bot:gate")
+
+    def test_423_owner_comment_no_marker_is_owner(self) -> None:
+        """Inputs: made-up audit fixtures. Outputs: assertions on the audit behaviour. Errors: assertion failure."""
+        self.assertEqual(audit.classify({"author": OWNER, "body": "looks good, merge it"}),
+                         "owner")
+        self.assertEqual(audit.classify({"author": "someone-else", "body": "hi"}),
+                         "unknown")
+        self.assertEqual(audit.classify({}), "unknown")
+
+    def test_423_conflicting_rules_give_unknown(self) -> None:
+        # Branch says claude, first line says codex: never guess.
+        """Inputs: made-up audit fixtures. Outputs: assertions on the audit behaviour. Errors: assertion failure."""
+        self.assertEqual(audit.classify({"author": OWNER, "branch": "claude/9",
+                                         "body": "Taken by Codex CI"}), "unknown")
+        self.assertEqual(audit.classify({"author": "dependabot[bot]",
+                                         "branch": "muse/1"}), "unknown")
+        two_markers = {"author": OWNER,
+                       "body": f"<!-- bot: muse {RUN} -->\n\nBot: claude {RUN}"}
+        self.assertEqual(audit.classify(two_markers), "unknown")
+
+    def _fake_client(self) -> FakeGitHub:
+        repo = "repos/example/apccs"
+        return FakeGitHub({
+            f"{repo}/commits?": [{
+                "sha": "c" * 40, "author": {"login": OWNER},
+                "commit": {"message": f"Change\n\nBot: codex {RUN}",
+                           "committer": {"date": "2026-12-11T09:00:00Z"}}}],
+            f"{repo}/pulls?": [_merge_pull()],
+            f"{repo}/pulls/7/files": [{"filename": "code/made_up.py"}],
+            f"{repo}/pulls/7/reviews": [{
+                "id": 5, "user": {"login": OWNER}, "body": "reviewed",
+                "state": "APPROVED", "submitted_at": "2026-12-11T09:30:00Z"}],
+            f"{repo}/pulls/7": _merge_pull(),
+            f"{repo}/issues?": [{"number": 42}],
+            f"{repo}/issues/42/comments": [{
+                "id": 6, "user": {"login": OWNER}, "body": "Owner note",
+                "created_at": "2026-12-11T09:40:00Z"}],
+            f"{repo}/issues/42/events": [{
+                "id": 7, "event": "labeled", "actor": {"login": OWNER},
+                "label": {"name": "muse"}, "created_at": "2026-12-11T09:41:00Z"}],
+            f"{repo}/issues/7/comments": [{
+                "id": 8, "user": {"login": OWNER},
+                "body": "Squash merged by the auto-merge gate.\n\nUNDO: revert",
+                "created_at": "2026-12-11T10:00:00Z"}],
+            f"{repo}/commits/": {"check_runs": [
+                {"name": "tests", "status": "completed", "conclusion": "failure",
+                 "completed_at": "2026-12-11T09:58:00Z"}]},
+            f"{repo}/actions/runs": {"workflow_runs": [{
+                "id": 99, "name": "tests", "conclusion": "failure",
+                "actor": {"login": OWNER}, "head_branch": "codex-ci/7",
+                "head_sha": "b" * 40, "html_url": RUN,
+                "created_at": "2026-12-11T09:50:00Z"}]},
+        })
+
+    def test_423_collector_kinds_and_classification(self) -> None:
+        """Inputs: made-up audit fixtures. Outputs: assertions on the audit behaviour. Errors: assertion failure."""
+        since = datetime(2026, 12, 11, tzinfo=timezone.utc)
+        events = audit.collect(self._fake_client(), ("example/apccs",), since=since)
+        kinds = {row["kind"] for row in events}
+        self.assertEqual(kinds, {"commit", "merge", "review", "comment",
+                                 "label", "workflow_run"})
+        merge = next(row for row in events if row["kind"] == "merge")
+        self.assertEqual((merge["writer_class"], merge["merger_class"],
+                          merge["merge_how"], merge["issue_ref"]),
+                         ("bot:codex", "bot:gate", "gate", 42))
+        self.assertEqual(merge["files"], ["code/made_up.py"])
+        self.assertTrue(merge["tests"].startswith("red"))
+        commit = next(row for row in events if row["kind"] == "commit")
+        self.assertEqual((commit["actor_class"], commit["run_url"]), ("bot:codex", RUN))
+        note = next(row for row in events if row["kind"] == "comment"
+                    and row["number"] == 42)
+        self.assertEqual(note["actor_class"], "owner")
+
+    def test_423_collector_resumes_no_duplicates(self) -> None:
+        """Inputs: made-up audit fixtures. Outputs: assertions on the audit behaviour. Errors: assertion failure."""
+        since = datetime(2026, 12, 11, tzinfo=timezone.utc)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "audit.jsonl"
+            first = audit.collect_and_append(self._fake_client(), path,
+                                             ("example/apccs",), since=since)
+            self.assertGreater(first["added"], 0)
+            second = audit.collect_and_append(self._fake_client(), path,
+                                              ("example/apccs",))
+            self.assertEqual(second["added"], 0)
+            self.assertEqual(second["total"], first["total"])
+            lines = path.read_text(encoding="utf-8").strip().splitlines()
+            self.assertEqual(len(lines), first["total"])
+            self.assertEqual(len({json.loads(line)["id"] for line in lines}), len(lines))
+
+    def test_423_trace_fake_red_merge_names_bot_run_files(self) -> None:
+        """Inputs: made-up audit fixtures. Outputs: assertions on the audit behaviour. Errors: assertion failure."""
+        repo = "repos/example/apccs"
+        other = _merge_pull(number=6, merged_at="2026-12-10T10:00:00Z",
+                            branch="muse/6", body="Closes #41")
+        client = FakeGitHub({
+            f"{repo}/pulls?": [_merge_pull(), other],
+            f"{repo}/pulls/7/commits": [{
+                "sha": "d" * 40, "author": {"login": OWNER},
+                "commit": {"message": f"Change\n\nBot: codex {RUN}"}}],
+            f"{repo}/pulls/7/files": [{"filename": "code/made_up.py"}],
+            f"{repo}/pulls/6/files": [{"filename": "code/made_up.py"},
+                                      {"filename": "code/other.py"}],
+            f"{repo}/pulls/7": _merge_pull(),
+            f"{repo}/issues/7/comments": [{
+                "id": 8, "user": {"login": OWNER},
+                "body": "Squash merged by the auto-merge gate.",
+                "created_at": "2026-12-11T10:00:00Z"}],
+            f"{repo}/commits/": {"check_runs": [
+                {"name": "tests", "status": "completed", "conclusion": "failure",
+                 "completed_at": "2026-12-11T09:58:00Z"}]},
+        })
+        text = audit.render_trace(audit.fetch_trace(client, "example/apccs", 7))
+        self.assertIn("how: gate", text)
+        self.assertIn("Tests at merge: red (tests)", text)
+        self.assertIn("bot:codex", text)
+        self.assertIn(RUN, text)
+        self.assertIn("code/made_up.py", text)
+        self.assertIn("Issue that started the job: #42", text)
+        self.assertIn("PR #6", text)
+
+    def test_423_trace_bad_input(self) -> None:
+        """Inputs: made-up audit fixtures. Outputs: assertions on the audit behaviour. Errors: assertion failure."""
+        with self.assertRaises(ValueError):
+            audit.fetch_trace(self._fake_client(), "example/apccs", "not-a-ref")
+        with self.assertRaises(ValueError):
+            audit.fetch_trace(self._fake_client(), "no-slash", 7)
+        with self.assertRaises(ValueError):
+            audit.collect(self._fake_client(), ("no-slash",))
+
+    def test_423_report_counts_merges_and_red_trace(self) -> None:
+        """Inputs: made-up audit fixtures. Outputs: assertions on the audit behaviour. Errors: assertion failure."""
+        since = datetime(2026, 12, 11, tzinfo=timezone.utc)
+        events = audit.collect(self._fake_client(), ("example/apccs",), since=since)
+        merge = next(row for row in events if row["kind"] == "merge")
+        body = audit.render_report(events, {merge["id"]: "Trace: fake red merge\n"})
+        self.assertIn("| 2026-12-11 | example/apccs |", body)
+        self.assertIn("writer bot:codex", body)
+        self.assertIn("merged by " + OWNER + " (bot:gate, gate)", body)
+        self.assertIn("Trace: fake red merge", body)
+        empty = audit.render_report([])
+        self.assertIn("none recorded yet", empty)
+
+    def test_423_report_upsert_edits_in_place_never_comments(self) -> None:
+        """Inputs: made-up audit fixtures. Outputs: assertions on the audit behaviour. Errors: assertion failure."""
+        client = FakeGitHub({"repos/example/apccs/issues?": [
+            {"number": 901, "title": audit.REPORT_TITLE}]})
+        result = audit.upsert_report_issue(client, "example/apccs", "# report\n",
+                                           run_url=RUN)
+        self.assertEqual((result["action"], result["number"]), ("edited", 901))
+        self.assertEqual(client.posts, [])
+        self.assertIn("<!-- bot: conductor", client.patches[0][1]["body"])
+        fresh = FakeGitHub({"repos/example/apccs/issues?": []})
+        created = audit.upsert_report_issue(fresh, "example/apccs", "# report\n")
+        self.assertEqual(created["action"], "created")
+        self.assertEqual(fresh.patches, [])
+        with self.assertRaises(ValueError):
+            audit.upsert_report_issue(fresh, "example/apccs", "  ")
+
+
+
+class AuditReviewTests(unittest.TestCase):
+    def test_455_reviews_independent_of_merge(self) -> None:
+        """Inputs: Open, closed and old pulls. Outputs: New reviews. Errors: Assertions."""
+        since = datetime(2026, 12, 11, tzinfo=timezone.utc)
+        base = "repos/example/apccs"
+        updated = "2026-12-11T09:00:00Z"
+        client = FakeGitHub({
+            f"{base}/commits?": [], f"{base}/issues?": [], f"{base}/actions/runs": {},
+            f"{base}/pulls?state=all": [
+                {"number": 1, "state": "open", "updated_at": updated},
+                {"number": 2, "state": "closed", "updated_at": updated},
+                {"number": 3, "merged_at": "2026-12-01T09:00:00Z", "updated_at": updated},
+                {"number": 4, "updated_at": "2026-12-01T09:00:00Z"}],
+        })
+        for number in (1, 2, 3):
+            client.answers[f"{base}/pulls/{number}/reviews"] = [
+                {"id": 1, "submitted_at": "2026-12-10T23:59:59Z"},
+                {"id": 2, "submitted_at": updated, "user": {"login": OWNER}},
+                {"id": 3, "submitted_at": None}]
+        rows = audit.collect(client, ("example/apccs",), since)
+        self.assertEqual([(r["number"], r["kind"], r["time"]) for r in rows],
+                         [(n, "review", updated) for n in (1, 2, 3)])
+
+    def test_455_results_at_merge_in_collection_and_trace(self) -> None:
+        """Inputs: Check timestamps. Outputs: Same historical results. Errors: Assertions."""
+        client = AuditTrailTests()._fake_client()
+        base = "repos/example/apccs"
+        client.answers[f"{base}/pulls/7/commits"] = []
+        before, after = "2026-12-11T09:55:00Z", "2026-12-11T10:15:00Z"
+        green = dict(name="suite", conclusion="success", status="completed")
+        earlier = dict(green, completed_at=before)
+        later = dict(green, started_at=after, completed_at=after)
+        for runs, expected in (
+            ([earlier], "green"),
+            ([dict(earlier, conclusion="failure"), later], "red (suite)"),
+            ([dict(green, started_at=before, completed_at=after)], "pending"),
+            ([dict(green, started_at=before, status="in_progress")], "pending"),
+            ([later], "missing"), ([green], "missing"), ([], "missing"),
+        ):
+            with self.subTest(expected=expected):
+                client.answers[f"{base}/commits/"] = {"check_runs": runs}
+                rows = audit.collect(client, ("example/apccs",),
+                                     datetime(2026, 12, 11, tzinfo=timezone.utc))
+                merge = next(row for row in rows if row["kind"] == "merge")
+                self.assertEqual(merge["tests"], expected)
+                trace = audit.fetch_trace(client, "example/apccs", 7)
+                self.assertEqual(trace["tests"], expected)
+                if expected != "green":
+                    self.assertIn("Trace:", audit.render_report(rows))
+
+    def test_455_scheduled_scripts_load_hooks_and_respect_stop(self) -> None:
+        """Inputs: Script invocations, stub clients. Outputs: One pass unless paused. Errors: Assertions."""
+        import os
+        import runpy
+        import sys
+        from unittest.mock import patch
+        import apccs2_conductor as conductor
+        import apccs2_fixit_loop as loop
+
+        with patch.dict(os.environ, GITHUB_ACTIONS="true", APCCS_PROFILE="owner"), \
+                patch("subprocess.run", side_effect=AssertionError("unexpected external call")):
+            for paused in (True, False):
+                path = conductor.__file__
+                with patch.dict(sys.modules), patch.object(sys, "argv", [path, "--scheduled"]), \
+                        patch.object(conductor.ConductorLedger, "load", autospec=True,
+                                     side_effect=lambda ledger, create: ledger), \
+                        patch.object(conductor, "_before_audit_tick",
+                                     return_value={"paused": paused, "message": "test"}), \
+                        patch.object(conductor.ConductorLedger, "publish") as publish, \
+                        patch.object(conductor, "audit_pass", return_value={"added": 2}) as collect:
+                    sys.modules.pop("apccs2_fixit", None)
+                    with self.assertRaises(SystemExit) as result:
+                        runpy.run_path(path, run_name="__main__")
+                    self.assertEqual(result.exception.code, 0)
+                    self.assertEqual(collect.call_count, int(not paused))
+                    if not paused:
+                        self.assertTrue(collect.call_args.args[0].scheduled)
+                        publish.assert_called_once()
+            path = loop.__file__
+            with patch.dict(sys.modules), patch.object(sys, "argv", [path, "--scheduled"]), \
+                    patch.object(loop, "sweep") as sweep:
+                sys.modules.pop("apccs2_fixit", None)
+                with self.assertRaises(SystemExit):
+                    runpy.run_path(path, run_name="__main__")
+                sweep.assert_called_once()
+                self.assertTrue(sweep.call_args.args[0].scheduled)
+
+    def test_455_writers_and_factory_cli(self) -> None:
+        """Inputs: Fake Actions writes. Outputs: Stamped prose, unchanged triggers. Errors: Assertions."""
+        import os
+        import runpy
+        import sys
+        from unittest.mock import Mock, patch
+        import apccs2_conductor as conductor
+        import apccs2_fixit_loop as loop
+        import apccs2_factory as factory
+
+        client = Mock()
+        client.api.return_value = {"number": 9}
+        with patch.dict(os.environ, GITHUB_ACTIONS="true", GITHUB_REPOSITORY="example/apccs",
+                        GITHUB_RUN_ID="123", GITHUB_SERVER_URL="https://github.com"):
+            self.assertIn("<!-- bot: conductor " + RUN, conductor.audit_comment_body("status"))
+            self.assertEqual(conductor.audit_comment_body(conductor.MARKER), conductor.MARKER)
+            loop.queue_opencode(client, dict(repo="apccs", pr=7, head="a" * 40, url=RUN))
+            calls = client.api.call_args_list
+            self.assertIn("<!-- bot: fixit " + RUN, calls[0].kwargs["data"]["body"])
+            self.assertEqual(calls[1].kwargs["data"]["body"], "/oc")
+            path = str(Path(factory.__file__).with_name("apccs2_factory_cli.py"))
+            verdict = factory.Verdict("red", "code", "tests", "fake error")
+            with patch.object(sys, "argv", [path, "repair", "--repair-cmd", "demo"]), \
+                    patch.object(factory, "load_spec", return_value={}), \
+                    patch.object(factory, "Factory") as build:
+                build.return_value.repo_dir = Path.cwd()
+                runner = build.return_value.runner
+                runner.return_value = factory.StepResult("demo", 0, "")
+                build.return_value.check.return_value = verdict
+                with self.assertRaises(SystemExit):
+                    runpy.run_path(path, run_name="__main__")
+                prompts = [call.args[0][-1] for call in runner.call_args_list
+                           if call.args[0][0] == "demo"]
+                self.assertTrue(prompts)
+                self.assertIn("Bot: factory-repair " + RUN, prompts[0])
+                self.assertIn("<!-- bot: factory-repair " + RUN,
+                              factory.repair_prompt("task", verdict, True))
+
+
+if __name__ == "__main__":
+    unittest.main()
