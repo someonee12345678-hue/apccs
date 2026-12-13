@@ -240,5 +240,63 @@ class CollectorTests(unittest.TestCase):
         client.api.assert_not_called()
 
 
+    def test_424_failed_retry_after_earlier_pr_is_counted(self) -> None:
+        """Inputs: An older codex-ci PR, then a failed retry. Outputs: Both receipts. Errors: Assertions."""
+        client = Mock()
+        client.cross.return_value = {}
+        older = (NOW - timedelta(days=3)).isoformat()
+        retry = (NOW - timedelta(days=1)).isoformat()
+        issue = dict(number=9, title="build", body="code", user=BOT, state="open",
+                     labels=["codex-failed"], updated_at=AT)
+        pull = dict(number=10, title="old", body="", user=BOT, state="closed", closed_at=older,
+                    created_at=older, updated_at=older, merged_at=None, head={"ref": "codex-ci/9"})
+        comments = {9: [dict(body="Taken by Codex CI: run 1", user=BOT, created_at=older),
+                        dict(body="Draft PR: #10\nTokens: 100", user=BOT, created_at=older),
+                        dict(body="Taken by Codex CI: run 2", user=BOT, created_at=retry),
+                        dict(body="Tokens: 300", user=BOT, created_at=retry)]}
+
+        def _api(path, **kwargs):
+            if path.startswith(cost.HOME_REPO + "/pulls?") or path.startswith("repos/" + cost.HOME_REPO + "/pulls?"):
+                return [pull]
+            if "/pulls?" in path:
+                return []
+            if path.endswith("/pulls/10"):
+                return pull
+            raise AssertionError(path)
+
+        client.api.side_effect = _api
+        jobs = cost.collect_jobs(client, [issue], comments, NOW, conductor.trusted)
+        self.assertEqual(sorted(job["tokens"] for job in jobs), [100, 300])
+        self.assertTrue(all(job["outcome"] == "FAILED" for job in jobs))
+
+    def test_424_failure_of_the_latest_pr_is_not_counted_twice(self) -> None:
+        """Inputs: A codex-ci PR opened by the latest attempt. Outputs: One receipt. Errors: Assertions."""
+        client = Mock()
+        client.cross.return_value = {}
+        taken = (NOW - timedelta(days=2)).isoformat()
+        opened = (NOW - timedelta(days=1)).isoformat()
+        issue = dict(number=9, title="build", body="code", user=BOT, state="open",
+                     labels=["codex-failed"], updated_at=AT)
+        pull = dict(number=10, title="pr", body="", user=BOT, state="closed", closed_at=opened,
+                    created_at=opened, updated_at=opened, merged_at=None, head={"ref": "codex-ci/9"})
+        comments = {9: [dict(body="Taken by Codex CI: run 1", user=BOT, created_at=taken)]}
+        client.api.side_effect = lambda path, **kwargs: (
+            [pull] if cost.HOME_REPO + "/pulls?" in path else [])
+        jobs = cost.collect_jobs(client, [issue], comments, NOW, conductor.trusted)
+        self.assertEqual(len(jobs), 1)
+
+    def test_424_phone_build_branch_is_the_qwen_phone_lane(self) -> None:
+        """Inputs: A conductor/<n> PR. Outputs: qwen-phone lane, OpenCode harness. Errors: Assertions."""
+        client = Mock()
+        client.cross.return_value = {}
+        issue = dict(number=5, title="build", body="code", labels=[])
+        pull = dict(number=6, body="Tokens: 50", head={"ref": "conductor/5"})
+        job = cost._receipt(client, issue, pull, "r", "", AT, "OK")
+        self.assertEqual(job["lane"], "qwen-phone")
+        self.assertEqual(job["harness"], "opencode")
+        bad = cost._receipt(client, issue, dict(pull, head={"ref": "nowhere/5"}), "r", "", AT, "OK")
+        self.assertNotEqual(bad["lane"], "qwen-phone")
+
+
 if __name__ == "__main__":
     unittest.main()

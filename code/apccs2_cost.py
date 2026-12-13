@@ -90,12 +90,18 @@ def _receipt(client, issue, pull, run_id, note, at, outcome):
     text = note + "\n" + body
     prefix = branch.partition("/")[0]
     lane = "codex" if prefix in ("", "codex-ci") else prefix
+    if prefix in ("conductor", "qwen-phone"):
+        # phone_job() builds on conductor/<n> with OpenCode on the phone worker,
+        # which choose_route() knows as the qwen-phone lane.
+        lane = "qwen-phone"
     marker = re.search(r"<!--\s*bot:\s*([a-z0-9-]+)\b", body)
     if marker:
         lane = marker[1]
     if lane == "codex-ci":
         lane = "codex"
     harness = lane if lane in ("codex", "opencode", "pi") else UNKNOWN
+    if lane == "qwen-phone":
+        harness = "opencode"
     author = re.search(r"(?im)^Author lane:\s*([\w-]+)", body)
     if author and prefix == "opencode":
         lane, harness = author[1].lower(), "opencode"
@@ -134,11 +140,20 @@ def collect_jobs(client: object, issues: list[dict], comments: dict,
             issue = home.get(int(match[1])) if match and repo == HOME_REPO else None
             jobs[repo, pull["number"]] = (issue or pull, pull, "")
     receipts = []
-    codex_sources = {issue["number"] for issue, pull, _ in jobs.values()
-                     if (pull.get("head") or {}).get("ref") == f"codex-ci/{issue['number']}"
-                     and home.get(issue["number"]) is issue}
+    # When each issue's codex-ci/<n> PR was opened. A failure is that PR's
+    # outcome only if the PR came from the latest Codex attempt; a failed
+    # retry after an older PR is its own failed job.
+    codex_opened = {}
+    for issue, pull, _ in jobs.values():
+        if ((pull.get("head") or {}).get("ref") == f"codex-ci/{issue['number']}"
+                and home.get(issue["number"]) is issue):
+            opened = timestamp(pull.get("created_at"))
+            earlier = codex_opened.get(issue["number"], False)
+            if earlier is False or (opened and (earlier is None or opened > earlier)):
+                codex_opened[issue["number"]] = opened
     for number, issue in home.items():
         taken = ""
+        taken_at = None
         linked = False
         last_note = ""
         for comment in comments.get(number, []):
@@ -147,6 +162,7 @@ def collect_jobs(client: object, issues: list[dict], comments: dict,
             body = comment.get("body") or ""
             if body.startswith("Taken by Codex CI"):
                 taken, linked, last_note = body, False, ""
+                taken_at = timestamp(comment.get("created_at"))
             if "Tokens:" in body:
                 last_note = body
             match = _PR.search(body)
@@ -167,7 +183,10 @@ def collect_jobs(client: object, issues: list[dict], comments: dict,
                     continue
                 pull = client.api(f"repos/{repo}/pulls/{key[1]}", **client.cross(repo))
             jobs[key] = (issue, pull, body + "\n" + taken)
-        if "codex-failed" in _labels(issue) and not linked and number not in codex_sources:
+        opened = codex_opened.get(number, False)
+        from_latest = opened is not False and (taken_at is None or opened is None
+                                                or opened >= taken_at)
+        if "codex-failed" in _labels(issue) and not linked and not from_latest:
             at = issue.get("updated_at") or issue.get("created_at")
             if timestamp(at) and timestamp(at) >= since:
                 receipts.append(_receipt(client, issue, {}, f"failed-{number}",
