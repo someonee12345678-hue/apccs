@@ -712,5 +712,22 @@ class GateRecoveryTests(unittest.TestCase):
             self.assertNotIn("pull_request_target", path.read_text(), path.name)
         self.assertIn("import apccs2_conductor as c; sys.argv[1:]", (workflows / "conductor.yml").read_text())
 
+class CodexRepositoryClaim(unittest.TestCase):
+    def test_495_repository_claim(self) -> None:
+        """Inputs: Synthetic Codex claims. Outputs: Readiness and refusal reasons.
+        Errors: Unexpected claim decisions fail the test."""
+        github = conductor.ConductorGitHub(scheduled=True)
+        github.destination = Mock(return_value=None)
+        issue = dict(number=1, created_at=NOW.isoformat(), labels=[{"name": "codex-ci"}],
+                     title="Build", body="Repository: " + conductor.OPENCODE)
+        with patch.object(conductor, "issue_rows", return_value=[]):
+            self.assertIsNone(github.preflight("codex", issue))
+            self.assertEqual(github.fit_ready[2]["verdict"], "READY")
+            with patch.object(conductor.fit_scan, "verdict", return_value=({}, {"verdict": "READY"})):
+                for body in ("Repository: example/other", issue["body"] + "\n" + issue["body"]):
+                    reason = github.preflight("codex", dict(issue, body=body))
+                    self.assertEqual(reason, "Codex requires one approved Repository line")
+
+
 if __name__ == "__main__":
     unittest.main()

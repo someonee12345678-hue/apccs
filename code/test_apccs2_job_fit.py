@@ -422,5 +422,24 @@ class OwnerApprovalTests(unittest.TestCase):
         self.assertNotEqual(result["verdict"], "READY")
 
 
+class CodexRepositoryFit(unittest.TestCase):
+    def test_495_repository_labels(self) -> None:
+        """Inputs: Parked and queued issues. Outputs: Fit decisions and labels.
+        Errors: Unexpected routing fails the test."""
+        approved = "Repository: " + scan.OC
+        for body, verdict, label in (
+            (approved, "READY", "codex-ci"),
+            ("Repository: example/other", "GAP", "fit-gap"),
+            (approved + "\n" + approved, "GAP", "fit-gap"),
+        ):
+            with self.subTest(body=body):
+                issue = dict(task("", "fit-gap" if verdict == "READY" else "codex-ci"), body=body)
+                client = Fake(issue)
+                _, result = scan.verdict(client, issue, "codex", [])
+                self.assertEqual(result["verdict"], verdict)
+                scan.reconcile(client, issue, [], result)
+                self.assertEqual(scan.labels(client.home[0]), {label})
+
+
 if __name__ == "__main__":
     unittest.main()
