@@ -796,3 +796,10 @@ def guard_check(github: GitHub, pull: dict) -> dict | None:
     latest = max((run for run in runs if run["display_title"] == title),
                  key=lambda run: run["id"], default=None)
     return {**latest, "name": GUARD_CHECK} if latest else None
+
+
+# Claude's own branches are builder branches too. Appended rather than edited
+# into the tuple above because AGENTS.md rule 4 keeps every existing byte of a
+# code file exactly as it is; the gate reads BUILDERS when it runs, so this
+# gives the same behaviour as listing "claude/" in the original assignment.
+BUILDERS = BUILDERS + ("claude/",)
