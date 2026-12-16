@@ -1,0 +1,143 @@
+"""Offline tests for register, dispatch surfaces and selection.
+
+Inputs: Synthetic jobs and fake responses.
+Outputs: Offline tests for register, dispatch surfaces and selection.
+Errors: Invalid inputs or failed checks are reported to the caller.
+"""
+import json
+import unittest
+from unittest.mock import Mock, patch
+
+from apccs2_lane_adapters import ADAPTERS, Copilot, Label, LaneNotReady
+from apccs2_lane_register import load, validate
+from apccs2_lane_router import route
+
+
+class LaneTests(unittest.TestCase):
+    def __init__(self, method: str = "runTest") -> None:
+        """Inputs: Local test fixtures or command arguments.
+        Outputs: Fresh register and fake client.
+        Errors: Invalid input or unavailable service."""
+        super().__init__(method)
+        self.register = load()
+        self.lanes = self.register["lanes"]
+        self.client = Mock()
+        self.client.get.return_value = {"state": "active", "workflow_runs": []}
+
+
+    def choose(self, body: str="Research samples", observed: dict | None=None, **fields: object) -> dict:
+        """Inputs: body, observed
+        Outputs: Routing decision.
+        Errors: Invalid input or unavailable service."""
+        return route(dict(fields, body=body), self.register, observed or {},
+                     "2026-12-16T12:00Z", self.client)
+
+    def test_register(self) -> None:
+        """Inputs: Local test fixtures or command arguments.
+        Outputs: Assertions on register.
+        Errors: AssertionError on unexpected behaviour."""
+        self.assertEqual(validate(self.register), [])
+        del self.lanes["codex"]["limits"]["usage"]["evidence"]
+        self.lanes["chatgpt"]["can"].append("other")
+        self.lanes["gemini"].pop("off_reason")
+        self.lanes["jules"]["status"] = "paused"
+        self.assertEqual({e.split(":")[0] for e in validate(self.register)},
+                         {"LR_LIMIT", "LR_KIND", "LR_OFF_REASON", "LR_STATUS"})
+        with patch("apccs2_lane_register.Path.read_text", return_value=json.dumps(self.register)):
+            with self.assertRaisesRegex(ValueError, "LR_LIMIT"):
+                load("bad.json")
+
+    def test_status_and_usage(self) -> None:
+        """Inputs: Local test fixtures or command arguments.
+        Outputs: Assertions on status and usage.
+        Errors: AssertionError on unexpected behaviour."""
+        result = self.choose(observed={"usage_out": {"codex": "2026-12-17T12:00Z"}})
+        self.assertEqual(result["chosen"], "chatgpt")
+        self.assertIn("usage out", result["rejected"]["codex"])
+        for name, lane in self.lanes.items():
+            if lane["status"] != "active":
+                self.assertIn(lane["status"], result["rejected"][name])
+
+    def test_sensitive_data(self) -> None:
+        """Inputs: Local test fixtures or command arguments.
+        Outputs: Assertions on sensitive data.
+        Errors: AssertionError on unexpected behaviour."""
+        for word in ("court", "private", "client"):
+            self.assertIn("forbidden", self.choose(word + " research")["rejected"]["deepseek_kado"])
+        self.assertIsNone(self.choose(profile="kid")["chosen"])
+        profile = {"kind": "kid", "allowlist": ["codex"]}
+        self.assertEqual(self.choose(profile=profile)["chosen"], "codex")
+
+    def test_workflow_and_unknown_limit(self) -> None:
+        """Inputs: Local test fixtures or command arguments.
+        Outputs: Assertions on workflow and unknown limit.
+        Errors: AssertionError on unexpected behaviour."""
+        body = "Edit `.github/workflows/example.yml`"
+        self.assertEqual(self.choose(body)["chosen"], "codex")
+        self.assertEqual(self.choose(body)["fallbacks"], [])
+        self.lanes["codex"]["limits"]["push_workflows"]["value"] = "unknown"
+        result = self.choose(body)
+        self.assertIsNone(result["chosen"])
+        self.assertEqual(set(result["rejected"]), set(self.lanes))
+
+    def test_readiness(self) -> None:
+        """Inputs: Local test fixtures or command arguments.
+        Outputs: Assertions on readiness.
+        Errors: AssertionError on unexpected behaviour."""
+        self.client.get.return_value = {"state": "disabled_manually"}
+        self.assertIn("workflow disabled", self.choose()["rejected"]["codex"])
+        self.client.get.side_effect = [{"state": "active"}, None]
+        self.assertEqual(Label.status(self.lanes["codex"], self.client), (False, "label missing"))
+        self.client.get.side_effect = [{"state": "active"}, {"name": "sample"},
+                                       {"workflow_runs": [{"status": "queued"}]}]
+        self.assertIn("concurrency", Label.status(self.lanes["codex"], self.client)[1])
+
+    def test_measured_order(self) -> None:
+        """Inputs: Local test fixtures or command arguments.
+        Outputs: Assertions on measured order.
+        Errors: AssertionError on unexpected behaviour."""
+        sample = {"runs": 4, "rate": .95}
+        observed = {"pass_rate": {"codex": {"research": sample},
+                                  "chatgpt": {"research": {"runs": 6, "rate": .6}}}}
+        self.assertEqual(self.choose(observed=observed)["chosen"], "chatgpt")
+        sample["runs"] += 1
+        self.assertEqual(self.choose(observed=observed)["chosen"], "codex")
+
+    def test_replace_adapter(self) -> None:
+        """Inputs: Local test fixtures or command arguments.
+        Outputs: Assertions on replace adapter.
+        Errors: AssertionError on unexpected behaviour."""
+        lane = self.lanes["copilot"]
+        self.assertEqual(Copilot.status(lane, self.client), (False, "no Copilot account yet"))
+        with self.assertRaises(LaneNotReady):
+            Copilot.dispatch(lane, "sample", self.client)
+        lane["status"] = "active"
+        fake = Mock()
+        fake.status.return_value = True, "ready"
+        with patch.dict(ADAPTERS, copilot=fake):
+            self.assertIn("copilot", self.choose("write code")["fallbacks"])
+
+    def test_rename(self) -> None:
+        """Inputs: Local test fixtures or command arguments.
+        Outputs: Assertions on rename.
+        Errors: AssertionError on unexpected behaviour."""
+        self.register["lanes"] = {"new_" + k: v for k, v in self.lanes.items()}
+        self.assertEqual(self.choose()["chosen"], "new_chatgpt")
+        self.assertEqual(self.choose()["fallbacks"], ["new_deepseek_kado", "new_codex"])
+
+    def test_dispatch_and_result(self) -> None:
+        """Inputs: Local test fixtures or command arguments.
+        Outputs: Assertions on dispatch and result.
+        Errors: AssertionError on unexpected behaviour."""
+        lane = self.lanes["codex"]
+        path = "repos/" + lane["surface"]["repo"] + "/issues"
+        Label.dispatch(lane, "sample", self.client)
+        self.client.post.assert_called_with(path, {"title": "sample", "body": "sample", "labels": ["codex-ci"]})
+        Label.dispatch(lane, {"number": 42}, self.client)
+        self.client.post.assert_called_with(path + "/42/labels", {"labels": ["codex-ci"]})
+        Label.result(lane, 42, self.client)
+        self.client.get.assert_called_with(path + "/42")
+
+
+if __name__ == "__main__":
+    unittest.main()

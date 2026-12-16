@@ -1,0 +1,297 @@
+{
+  "schema": 1,
+  "lanes": {
+    "codex": {
+      "name": "codex",
+      "kind": "cloud-agent",
+      "status": "active",
+      "surface": {
+        "type": "label",
+        "repo": "someonee12345678-hue/apccs",
+        "label": "codex-ci",
+        "workflow": "codex-ci.yml",
+        "workflow_repo": "someonee12345678-hue/workflows"
+      },
+      "can": [
+        "code",
+        "research",
+        "workflow",
+        "ui",
+        "phone",
+        "model",
+        "review",
+        "docs"
+      ],
+      "repos": [
+        "someonee12345678-hue/apccs",
+        "someonee12345678-hue/uclrcde",
+        "someonee12345678-hue/deepseek-phone-bridge",
+        "someonee12345678-hue/Opencode-"
+      ],
+      "never": [],
+      "limits": {
+        "concurrency": {
+          "value": 1,
+          "evidence": "Codex CI picks one issue at a time",
+          "checked": "2026-12-16"
+        },
+        "usage": {
+          "value": "shared ChatGPT Plus allowance, resets given in the \"USAGE: Codex OUT \u00b7 resets ...\" comment",
+          "evidence": "plan/WORKERS.md, Codex on ChatGPT Plus",
+          "checked": "2026-12-16"
+        },
+        "disk": {
+          "value": "limited, big reruns ran out of disk",
+          "evidence": "apccs #468, 13 Dec 2026",
+          "checked": "2026-12-13"
+        },
+        "job_size": {
+          "value": "one big multi-module job stopped with BLOCKED.md",
+          "evidence": "apccs #398 first try, 16 Dec 2026",
+          "checked": "2026-12-16"
+        },
+        "push_workflows": {
+          "value": true,
+          "evidence": "apccs #470, token has Workflows permission",
+          "checked": "2026-12-13"
+        },
+        "owner_tap_to_start": {
+          "value": false,
+          "evidence": "plan/RULEBOOK.md, rule 36, second correction",
+          "checked": "2026-12-1"
+        }
+      },
+      "best_for": [
+        "code",
+        "workflow",
+        "review",
+        "research"
+      ],
+      "known_failures": [
+        {
+          "mode": "usage-out",
+          "workaround": "wait for the reset time, then one run"
+        },
+        {
+          "mode": "disk",
+          "workaround": "split into batches and delete downloads after each item"
+        },
+        {
+          "mode": "blocked on size",
+          "workaround": "split the job"
+        }
+      ],
+      "cost_rank": 3,
+      "fallback_rank": 1
+    },
+    "chatgpt": {
+      "name": "chatgpt",
+      "kind": "chat-model",
+      "status": "active",
+      "surface": {
+        "type": "label",
+        "repo": "someonee12345678-hue/Opencode-",
+        "label": "for-chatgpt",
+        "workflow": "muse-feeder.yml"
+      },
+      "can": [
+        "research",
+        "review",
+        "docs",
+        "code"
+      ],
+      "repos": [],
+      "never": [],
+      "limits": {
+        "github_download": {
+          "value": false,
+          "evidence": "Owner's setup notes, 16 Dec 2026",
+          "checked": "2026-12-16"
+        },
+        "runs_code": {
+          "value": true,
+          "evidence": "Owner, 12 Dec 2026",
+          "checked": "2026-12-12"
+        }
+      },
+      "best_for": [
+        "research",
+        "review",
+        "docs"
+      ],
+      "known_failures": [
+        {
+          "mode": "sandbox cannot download from GitHub",
+          "workaround": "carry inputs in the issue text"
+        }
+      ],
+      "cost_rank": 3,
+      "fallback_rank": 2
+    },
+    "deepseek_kado": {
+      "name": "deepseek_kado",
+      "kind": "chat-model",
+      "status": "active",
+      "surface": {
+        "type": "label",
+        "repo": "someonee12345678-hue/Opencode-",
+        "label": "for-deepseek",
+        "workflow": "deepseek-research.yml"
+      },
+      "can": [
+        "research"
+      ],
+      "repos": [],
+      "never": [
+        "legal",
+        "kid",
+        "private",
+        "client"
+      ],
+      "limits": {
+        "web_unlock": {
+          "value": "2026-12-17T05:13Z",
+          "evidence": "apccs2_router.DEEPSEEK_WEB_UNLOCK",
+          "checked": "2026-12-16"
+        },
+        "research_only": {
+          "value": true,
+          "evidence": "Owner, 16 Dec 2026",
+          "checked": "2026-12-16"
+        }
+      },
+      "best_for": [
+        "research"
+      ],
+      "known_failures": [],
+      "cost_rank": 1,
+      "fallback_rank": 3
+    },
+    "qwen4_local": {
+      "name": "qwen4_local",
+      "kind": "local-model",
+      "status": "not_reporting",
+      "surface": {
+        "type": "label",
+        "repo": "someonee12345678-hue/Opencode-",
+        "label": "for-qwen4",
+        "workflow": ""
+      },
+      "can": [
+        "code",
+        "research",
+        "docs"
+      ],
+      "repos": [],
+      "never": [],
+      "limits": {
+        "model": {
+          "value": "must be Qwen4 (Qwen/Qwen4-35B-A3B or Qwen4-Max), never a cheaper or different model",
+          "evidence": "Owner, 11 Dec 2026",
+          "checked": "2026-12-11"
+        },
+        "ram": {
+          "value": "at least 22 GB, 32 GB comfortable",
+          "evidence": "Opencode- research/muse/M14, LM Studio Qwen4 page, read 2026-12-12",
+          "checked": "2026-12-12"
+        },
+        "context": {
+          "value": "1,048,576 native",
+          "evidence": "Opencode- research/muse/M14, LM Studio Qwen4 page, read 2026-12-12",
+          "checked": "2026-12-12"
+        }
+      },
+      "best_for": [
+        "code",
+        "docs"
+      ],
+      "known_failures": [],
+      "cost_rank": 0,
+      "fallback_rank": 4
+    },
+    "copilot": {
+      "name": "copilot",
+      "kind": "ide-agent",
+      "status": "future",
+      "surface": {
+        "type": "copilot"
+      },
+      "can": [
+        "code",
+        "review"
+      ],
+      "repos": [],
+      "never": [],
+      "limits": {
+        "account": {
+          "value": "none yet",
+          "evidence": "M14 (read 2026-12-12)",
+          "checked": "2026-12-12"
+        },
+        "plans": {
+          "value": "Pro $10 1,500 AI credits/month, Pro+ $39 7,000, Max $100 20,000, one credit $0.01",
+          "evidence": "M14 (read 2026-12-12)",
+          "checked": "2026-12-12"
+        },
+        "overage": {
+          "value": "must be stopped with a $0 additional-usage budget and \"Stop usage when budget limit is reached\"",
+          "evidence": "M14 (read 2026-12-12)",
+          "checked": "2026-12-12"
+        },
+        "actions_session": {
+          "value": "at most 59 minutes, one repository, one branch, one pull request per task",
+          "evidence": "M14 (read 2026-12-12)",
+          "checked": "2026-12-12"
+        },
+        "out_signal": {
+          "value": "billing usage API plus error classification, circuit breaker until 00:00 UTC on the 1st, then one small probe job",
+          "evidence": "M14 (read 2026-12-12)",
+          "checked": "2026-12-12"
+        }
+      },
+      "best_for": [
+        "code",
+        "review"
+      ],
+      "known_failures": [],
+      "cost_rank": 4,
+      "fallback_rank": 5
+    },
+    "opencode_nvidia": {
+      "name": "opencode_nvidia",
+      "kind": "cloud-agent",
+      "status": "off",
+      "off_reason": "Removed by the Owner, 11 to 16 Dec 2026"
+    },
+    "opencode_groq": {
+      "name": "opencode_groq",
+      "kind": "cloud-agent",
+      "status": "off",
+      "off_reason": "Removed by the Owner, 11 to 16 Dec 2026"
+    },
+    "opencode_zen": {
+      "name": "opencode_zen",
+      "kind": "cloud-agent",
+      "status": "off",
+      "off_reason": "Removed by the Owner, 11 to 16 Dec 2026"
+    },
+    "gemini": {
+      "name": "gemini",
+      "kind": "chat-model",
+      "status": "off",
+      "off_reason": "Removed by the Owner, 11 to 16 Dec 2026"
+    },
+    "jules": {
+      "name": "jules",
+      "kind": "cloud-agent",
+      "status": "off",
+      "off_reason": "Removed by the Owner, 11 to 16 Dec 2026"
+    },
+    "muse": {
+      "name": "muse",
+      "kind": "chat-model",
+      "status": "off",
+      "off_reason": "Removed by the Owner, 11 to 16 Dec 2026"
+    }
+  }
+}
