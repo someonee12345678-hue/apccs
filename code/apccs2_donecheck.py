@@ -668,3 +668,18 @@ def assess_pull(github: object, repo: str, pull: dict, files: list[dict], *,
                                stopped=stopped, profile=profile)
     finally:
         _assessment.reset(token)
+
+
+_before_wording_evidence_for = evidence_for
+
+
+def evidence_for(item: str, files: dict, description: str, title: str,
+                 codes: set[str]) -> list[str]:
+    """Inputs: Check text, files, description, title and codes.
+    Outputs: Suite proof for full-run checks or the previous rule’s evidence.
+    Errors: Missing assessment context yields no suite proof.
+    """
+    if "tools/run_all_tests.py" in item and "SAFE TO MERGE" in item:
+        context = _assessment.get()
+        return _suite_evidence(context) if context else []
+    return _before_wording_evidence_for(item, files, description, title, codes)
