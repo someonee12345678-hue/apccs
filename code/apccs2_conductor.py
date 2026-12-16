@@ -514,7 +514,7 @@ class ConductorGitHub(GitHub):
         if oldest["number"] != issue["number"]:
             return "Codex queue has an earlier issue"
         targets = re.findall(r"^Repository:\s*([^\r\n]+)", (issue.get("body") or "").split("\n---\n")[0], re.M)
-        if len(targets) != 1 or targets[0].strip() not in {HOME_REPO, f"{OWNER}/uclrcde"}:
+        if len(targets) != 1 or targets[0].strip() not in {HOME_REPO, f"{OWNER}/uclrcde", OPENCODE}:
             return "Codex requires one approved Repository line"
         return None
 

@@ -191,7 +191,7 @@ def verdict(client: object, issue: dict, worker: str, comments: list) -> tuple:
                 f"repos/{repo}/actions/secrets", "secrets", **client.cross(repo))}
         except GitHubError:
             pass
-    if worker == "codex" and repo not in {HOME_REPO, OWNER + "/uclrcde"}:
+    if worker == "codex" and repo not in {HOME_REPO, OWNER + "/uclrcde", OC}:
         needs["conflicts"].append("one approved Repository line")
     return needs, fit.check(needs, supply)
 
