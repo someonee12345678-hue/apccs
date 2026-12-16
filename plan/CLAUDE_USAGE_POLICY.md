@@ -23,12 +23,12 @@ Worded by Claude, 11 Dec 2026, from the Owner's standing preferences 10, 20 and 
 - **STOP (90% and above)**: one desk read a day. Everything else waits; green work keeps merging through the tests and the gate (rule 35 fallback). The backlog is audited after the reset.
 
 ## 4. Reading
-- Before opening any plan file, log or ledger, run `python3 scripts/ask.py "<question>"` and read only the line ranges it prints.
+- Before opening any plan file, log or ledger, run `python3 scripts/ask_docs.py "<question>"` and read only the line ranges it prints.
 - For research questions, run Opencode- `python3 research/library/tools/ask_library.py "<question>" --k 8` first.
 - Never read `plan/QUEUE.md` or `plan/WORK_ORDERS.md` whole.
 
 ## 5. Sessions and state cards
-- Every run works on one topic. It starts by reading only that topic's state card (`python3 scripts/state_card.py read <topic>`) plus `scripts/ask.py` lookups, never old chat history.
+- Every run works on one topic. It starts by reading only that topic's state card (`python3 scripts/state_card.py read <topic>`) plus `scripts/ask_docs.py` lookups, never old chat history.
 - Its last step rewrites the card (`scripts/state_card.py write <topic> <file>`): decided, open, next step, links, at most 300 words.
 - Scheduled runs start in a fresh session each time. Their prompt is the topic's card plus "follow plan/CLAUDE_USAGE_POLICY.md". They never wake a long chat.
 - A chat or session hands off to a fresh one after 25 heavy rounds or 50 light rounds (SG-1 numbers), with a handoff of at most 300 words (state, decisions, open items).
