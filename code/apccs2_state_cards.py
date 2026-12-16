@@ -89,21 +89,12 @@ def run(action: str, target: str | Path | None=None, file: Path | None=None, git
             print(line)
     elif action == 'pull':
         target.mkdir(parents=True, exist_ok=True)
-        live = set()
         for topic,item in cards(opened):
-            live.add(topic)
             path = target / (topic+'.md')
             if not path.is_symlink() and (not path.exists() or path.read_text()!=item['body']):
                 with NamedTemporaryFile('w', dir=target, encoding='utf-8', delete=False) as stream:
                     print(item['body'], end='', file=stream)
                 Path(stream.name).replace(path)
-        # A card whose issue is closed must leave the cache: apccs2_doc_index
-        # indexes every cached file, so a retired decision would keep coming
-        # back from ask_docs.py as current context.
-        for path in sorted(target.glob('*.md')):
-            if (path.stem not in live and not path.is_symlink()
-                    and path.is_file() and re.fullmatch(TOPIC, path.stem)):
-                path.unlink()
     else:
         item = dict(cards(issues)).get(target)
         if action == 'read':
