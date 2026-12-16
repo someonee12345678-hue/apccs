@@ -52,8 +52,8 @@ class Cards(unittest.TestCase):
         self._prepare()
         cache = self.file.parent/'cards'
         cache.mkdir(parents=True, exist_ok=True)
-        (cache/'old.md').write_text('retired decision', encoding='utf8')
-        (cache/'notes.txt').write_text('kept', encoding='utf8')
+        _fixture(cache/'old.md', 'retired decision')
+        _fixture(cache/'notes.txt', 'kept')
         github = Mock(side_effect=[[self.item]])
         run('pull',cache,github=github)
         self.assertEqual(['demo.md','notes.txt'],sorted(p.name for p in cache.iterdir()))
