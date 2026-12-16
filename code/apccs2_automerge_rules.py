@@ -803,3 +803,43 @@ def guard_check(github: GitHub, pull: dict) -> dict | None:
 # code file exactly as it is; the gate reads BUILDERS when it runs, so this
 # gives the same behaviour as listing "claude/" in the original assignment.
 BUILDERS = BUILDERS + ("claude/",)
+
+
+_before_latest_checks = latest_checks
+_before_check_problem = check_problem
+_before_waiting_card = waiting_card
+
+
+def latest_checks(github: GitHub, pull: dict) -> list[dict]:
+    """Inputs: Client and PR. Outputs: Checks with newest test ancestry. Errors: GitHubError."""
+    checks = _before_latest_checks(github, pull)
+    tests = [run for run in checks if run["name"] == TEST_CHECK
+             and (run.get("app") or {}).get("slug") == "github-actions"]
+    newest = max(tests, key=lambda run: run.get("id", 0), default={})
+    head = newest.get("head_sha")
+    if not head:
+        return checks
+    main_sha = github.request("GET", "commits/main")["sha"]
+    comparison = github.request("GET", f"compare/{main_sha}...{head}?per_page=1")
+    status = comparison.get("status")
+    if status not in {"ahead", "identical", "behind", "diverged"}:
+        raise GitHubError("Cannot verify test ancestry")
+    return [dict(run, behind_main=status in {"behind", "diverged"}) if run is newest else run
+            for run in checks]
+
+
+def check_problem(checks: list[dict], guard: dict | None) -> str | None:
+    """Inputs: Checks and guard. Outputs: Merge blocker if any. Errors: Invalid check data."""
+    problem = _before_check_problem(checks, guard)
+    if not problem and any(run.get("behind_main") for run in checks):
+        return "behind main"
+    return problem
+
+
+def waiting_card(github: GitHub, number: int, reason: str, dry_run: bool) -> None:
+    """Inputs: Client, PR, verdict and mode. Outputs: Update or comment. Errors: GitHubError."""
+    if reason != "behind main":
+        return _before_waiting_card(github, number, reason, dry_run)
+    print(f"#{number} — behind main, waiting for new tests")
+    if not dry_run:
+        github.request("PUT", f"pulls/{number}/update-branch", {})

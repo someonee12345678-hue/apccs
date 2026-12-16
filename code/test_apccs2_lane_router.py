@@ -139,5 +139,21 @@ class LaneTests(unittest.TestCase):
         self.client.get.assert_called_with(path + "/42")
 
 
+class RouterPartTwoTests(unittest.TestCase):
+    def test_4_legal_and_url(self) -> None:
+        """Inputs: Court and URL jobs. Outputs: Lane decisions. Errors: Assertion failures."""
+        client = Mock()
+        client.get.return_value = {"state": "active", "workflow_runs": []}
+        args = (load(), {}, "2026-12-16T12:00Z", client)
+        court = "Repository: someonee12345678-hue/uclrcde\nBuild a court-citation parser"
+        result = route({"body": court}, *args)
+        self.assertEqual(result["chosen"], "codex")
+        self.assertIn("deepseek_kado", result["rejected"])
+        for scheme in ("http", "https"):
+            result = route({"title": f"Research {scheme}://example.com"}, *args)
+            self.assertEqual(result["rejected"]["deepseek_kado"],
+                             "web unavailable until 2026-12-17T05:13Z")
+
+
 if __name__ == "__main__":
     unittest.main()

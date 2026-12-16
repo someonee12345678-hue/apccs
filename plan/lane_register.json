@@ -13,6 +13,7 @@
         "workflow_repo": "someonee12345678-hue/workflows"
       },
       "can": [
+        "legal",
         "code",
         "research",
         "workflow",
@@ -30,6 +31,11 @@
       ],
       "never": [],
       "limits": {
+        "legal": {
+          "value": true,
+          "evidence": "Owner's UCLRCDE work runs on Codex and ChatGPT",
+          "checked": "2026-12-16"
+        },
         "concurrency": {
           "value": 1,
           "evidence": "Codex CI picks one issue at a time",
@@ -95,6 +101,7 @@
         "workflow": "muse-feeder.yml"
       },
       "can": [
+        "legal",
         "research",
         "review",
         "docs",
@@ -103,6 +110,11 @@
       "repos": [],
       "never": [],
       "limits": {
+        "legal": {
+          "value": true,
+          "evidence": "Owner's UCLRCDE work runs on Codex and ChatGPT",
+          "checked": "2026-12-16"
+        },
         "github_download": {
           "value": false,
           "evidence": "Owner's setup notes, 16 Dec 2026",
@@ -289,6 +301,24 @@
     },
     "muse": {
       "name": "muse",
+      "known_failures": [
+        {
+          "mode": "opened PRs without running the test suite first: first commit red on 'Frozen files and all tests' in apccs #444, #448, #451, #453; readability-gate and no-dynamic-call failures fixed afterwards by other sessions",
+          "checked": "2026-12-16"
+        },
+        {
+          "mode": "parallel jobs appended to the same files: #447, #448 and #453 each needed repeated merge-conflict fixes after #451 merged",
+          "checked": "2026-12-16"
+        },
+        {
+          "mode": "Opencode- #485 and #487 merged with their tests red (no required check in Opencode-), which broke main until #489",
+          "checked": "2026-12-16"
+        },
+        {
+          "mode": "Codex's review found two serious bugs in #447 after its checks passed",
+          "checked": "2026-12-16"
+        }
+      ],
       "kind": "chat-model",
       "status": "off",
       "off_reason": "Removed by the Owner, 11 to 16 Dec 2026"
