@@ -14,7 +14,7 @@ import subprocess
 from urllib.parse import urlencode
 
 
-BUILDERS = ("codex-ci/", "opencode/", "muse/")
+BUILDERS = ("codex-ci/", "opencode/", "muse/", "claude/")
 PROTECTED_DIRS = (".github/", "runner/", "tools/")
 PROTECTED_FILES = {
     "AGENTS.md", "CLAUDE.md", "BUILDER_RUNBOOK.md", "PROJECTS.md",
