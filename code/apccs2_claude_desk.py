@@ -96,7 +96,9 @@ def work(issues: list[dict], pulls: list[dict], latest: dict | None) -> list[str
                           ('SUCCESS','SKIPPED','NEUTRAL') for c in checks) and any(
                           protected(f['path']) for f in pr['files']):
             jobs.append((pr['createdAt'],pr['url'],pr['title']))
-    if latest and latest['conclusion']!='success':
+    # A queued or running main test run has no conclusion yet; that is not a failure
+    # and must not put oversight work on the desk during a normal build.
+    if latest and latest.get('conclusion') not in (None, '', 'success'):
         jobs.append((latest['createdAt'],latest['url'],'Frozen files and all tests'))
     return [f'- {" ".join(title.split())} {url}' for _,url,title in sorted(set(jobs))] or ['Nothing for Claude.']
 

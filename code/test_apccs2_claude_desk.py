@@ -32,6 +32,16 @@ class Desk(unittest.TestCase):
         self.assertEqual(['- demo link'],work([], [dict(pr,files=[dict(path='.github/test')])],None))
         self.assertEqual(['Nothing for Claude.'],work([], [dict(pr,files=[dict(path='code/test')])],None))
 
+    def test_main_run_state(self) -> None:
+        """Inputs: isolated fixtures. Outputs: verified main-run behavior. Errors: assertion failure."""
+        run = dict(createdAt='today',url='run-link')
+        for unfinished in ({}, dict(conclusion=None), dict(conclusion='')):
+            self.assertEqual(['Nothing for Claude.'],work([],[],dict(run,**unfinished)))
+        for failed in ('failure','cancelled','timed_out'):
+            self.assertEqual(['- Frozen files and all tests run-link'],
+                             work([],[],dict(run,conclusion=failed)))
+        self.assertEqual(['Nothing for Claude.'],work([],[],dict(run,conclusion='success')))
+
     def test_upsert(self) -> None:
         """Inputs: isolated fixtures. Outputs: verified upsert behavior. Errors: assertion failure."""
         github = Mock(side_effect=[[],[],{},[dict(title=TITLE,number=7,labels=[])],[],{}])

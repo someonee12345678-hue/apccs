@@ -47,6 +47,17 @@ class Cards(unittest.TestCase):
         run('pull',cache,github=github)
         self.assertEqual([BODY],[p.read_text() for p in cache.iterdir()])
 
+    def test_pull_drops_closed(self) -> None:
+        """Inputs: isolated fixtures. Outputs: verified cache reconciliation. Errors: assertion failure."""
+        self._prepare()
+        cache = self.file.parent/'cards'
+        cache.mkdir(parents=True, exist_ok=True)
+        (cache/'old.md').write_text('retired decision', encoding='utf8')
+        (cache/'notes.txt').write_text('kept', encoding='utf8')
+        github = Mock(side_effect=[[self.item]])
+        run('pull',cache,github=github)
+        self.assertEqual(['demo.md','notes.txt'],sorted(p.name for p in cache.iterdir()))
+
     def test_stale(self) -> None:
         """Inputs: isolated fixtures. Outputs: verified stale behavior. Errors: assertion failure."""
         self._prepare()
