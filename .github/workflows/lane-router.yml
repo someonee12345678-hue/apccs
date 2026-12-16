@@ -1,0 +1,27 @@
+name: Lane router
+on:
+  issues:
+    types: [opened, labeled, reopened]
+  schedule:
+    - cron: '*/30 * * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+  issues: write
+  actions: read
+  pull-requests: read
+concurrency:
+  group: lane-router
+  cancel-in-progress: false
+jobs:
+  route:
+    if: github.event_name != 'issues' || contains(github.event.issue.labels.*.name, 'route-me')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 code/apccs2_lane_observe.py
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FIXIT_READ_TOKEN: ${{ secrets.FIXIT_READ_TOKEN }}

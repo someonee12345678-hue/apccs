@@ -1,0 +1,31 @@
+{
+  "schema": 1,
+  "lanes": {
+    "codex": {
+      "prompt_shape": "one Repository line; task text before the first --- line; checks list; open a pull request; prefer adding new files over changing existing ones",
+      "batch_size": 1, "research_batch_size": 25, "timeout_minutes": 80,
+      "retries": 0, "rate_limit": "shared allowance",
+      "validate": ["pr_exists", "tests_green"], "cleanup": "delete downloads after each item"
+    },
+    "chatgpt": {
+      "prompt_shape": "inputs pasted inline, because its sandbox can't download from GitHub; one named deliverable file",
+      "batch_size": 20, "timeout_minutes": null, "retries": 0, "rate_limit": "unknown",
+      "validate": ["deliverable_present", "sources_present"], "cleanup": ""
+    },
+    "deepseek_kado": {
+      "prompt_shape": "one research question; sources required; never legal, kid, private or client text",
+      "batch_size": 10, "timeout_minutes": null, "retries": 0, "rate_limit": "unknown",
+      "validate": ["sources_present", "no_legal_text"], "cleanup": ""
+    },
+    "qwen4_local": {
+      "prompt_shape": "Report the exact model id.",
+      "batch_size": 1, "timeout_minutes": null, "retries": 0, "rate_limit": "unknown",
+      "validate": ["model_is_qwen4"], "cleanup": "clear caches between jobs"
+    },
+    "copilot": {
+      "prompt_shape": "Complete one task within one Actions session.",
+      "batch_size": 1, "timeout_minutes": 59, "retries": 1, "retryable": ["rate-limit"],
+      "rate_limit": "one Actions session", "validate": ["pr_exists", "tests_green"], "cleanup": ""
+    }
+  }
+}
