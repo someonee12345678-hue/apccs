@@ -359,7 +359,7 @@ _original_issue = Prevention.issue
 _original_check = Prevention.check
 
 
-def issue_followup(self, title: str, body: str | None, label: str) -> dict:
+def issue_followup(self: Prevention, title: str, body: str | None, label: str) -> dict:
     """Inputs: title, text and label. Outputs: existing or new issue with repeat failures reopened. Errors: API errors propagate."""
     item = _original_issue(self, title, body, label)
     if title.startswith("Repeat failure: ") and item.get("state") == "closed":
@@ -368,14 +368,14 @@ def issue_followup(self, title: str, body: str | None, label: str) -> dict:
     return item
 
 
-def all_pulls_followup(self) -> list[dict]:
+def all_pulls_followup(self: Prevention) -> list[dict]:
     """Inputs: repository state. Outputs: all pull requests, cached on the instance. Errors: API errors propagate."""
     if not hasattr(self, "_pulls_followup"):
         self._pulls_followup = list(self.api.pages(HOME, "pulls?state=all"))
     return self._pulls_followup
 
 
-def builder_pulls_followup(self, job: dict) -> list[dict]:
+def builder_pulls_followup(self: Prevention, job: dict) -> list[dict]:
     """Inputs: job issue. Outputs: pulls with a matching builder head branch. Errors: API errors propagate."""
     n = job["number"]
     branches = {f"codex-ci/{n}", f"muse/apccs-{n}"}
@@ -383,7 +383,7 @@ def builder_pulls_followup(self, job: dict) -> list[dict]:
             if (pr.get("head") or {}).get("ref") in branches]
 
 
-def marker_pull_followup(self, job: dict) -> dict | None:
+def marker_pull_followup(self: Prevention, job: dict) -> dict | None:
     """Inputs: job issue. Outputs: merged pull linked by the Folder Agent built marker. Errors: API errors propagate."""
     n = job["number"]
     marker = f"<!-- folder-agent-relay:{n}:built -->"
@@ -401,7 +401,7 @@ def marker_pull_followup(self, job: dict) -> dict | None:
     return None
 
 
-def built_info_followup(self, job: dict) -> dict | None:
+def built_info_followup(self: Prevention, job: dict) -> dict | None:
     """Inputs: job issue. Outputs: merged builder pull or marker pull if built. Errors: API errors propagate."""
     merged = [pr for pr in builder_pulls_followup(self, job) if pr.get("merged_at")]
     if merged:
@@ -409,12 +409,12 @@ def built_info_followup(self, job: dict) -> dict | None:
     return marker_pull_followup(self, job)
 
 
-def is_built_followup(self, job: dict) -> bool:
+def is_built_followup(self: Prevention, job: dict) -> bool:
     """Inputs: job issue. Outputs: whether the job is built. Errors: API errors propagate."""
     return built_info_followup(self, job) is not None
 
 
-def has_open_builder_followup(self, job: dict) -> bool:
+def has_open_builder_followup(self: Prevention, job: dict) -> bool:
     """Inputs: job issue. Outputs: whether an open builder pull exists. Errors: API errors propagate."""
     for pull in builder_pulls_followup(self, job):
         if pull.get("state") == "open" or (pull.get("state") != "closed" and not pull.get("merged_at")):
@@ -422,13 +422,13 @@ def has_open_builder_followup(self, job: dict) -> bool:
     return False
 
 
-def has_unmerged_closed_builder_followup(self, job: dict) -> bool:
+def has_unmerged_closed_builder_followup(self: Prevention, job: dict) -> bool:
     """Inputs: job issue. Outputs: whether a closed unmerged builder pull exists. Errors: API errors propagate."""
     return any(pull.get("state") == "closed" and not pull.get("merged_at")
                for pull in builder_pulls_followup(self, job))
 
 
-def is_blocker_followup(self, job: dict) -> bool:
+def is_blocker_followup(self: Prevention, job: dict) -> bool:
     """Inputs: job issue. Outputs: whether the job is a blocker. Errors: API errors propagate."""
     if job.get("state") == "closed":
         return False
@@ -441,7 +441,7 @@ def is_blocker_followup(self, job: dict) -> bool:
     return has_open_builder_followup(self, job)
 
 
-def failures_followup(self, state: dict) -> tuple[list[str], dict]:
+def failures_followup(self: Prevention, state: dict) -> tuple[list[str], dict]:
     """Inputs: saved workflow history. Outputs: fresh escalation rows and runs. Errors: API errors propagate."""
     runs = {}
     modes = fm.load_modes()
@@ -530,7 +530,7 @@ def failures_followup(self, state: dict) -> tuple[list[str], dict]:
     return rows, runs
 
 
-def queue_followup(self) -> None:
+def queue_followup(self: Prevention) -> None:
     """Inputs: open jobs and pull requests. Outputs: reconciled wait labels. Errors: API errors propagate."""
     blockers = []
     for item in self.items[HOME]:
@@ -549,7 +549,7 @@ def queue_followup(self) -> None:
             self.label(job, name, name in wanted)
 
 
-def close_finished(self) -> None:
+def close_finished(self: Prevention) -> None:
     """Inputs: open job issues. Outputs: built jobs commented and closed. Errors: API errors propagate."""
     for job in sorted(self.jobs, key=lambda i: i["number"]):
         if job.get("state") == "closed" or "hold" in labels(job):
@@ -569,7 +569,7 @@ def close_finished(self) -> None:
         job["state"] = "closed"
 
 
-def reset_followup(self) -> None:
+def reset_followup(self: Prevention) -> None:
     """Inputs: Muse handoff threads. Outputs: expired jobs returned to Codex only when handoff is readable. Errors: API errors propagate."""
     if BUILD not in self.api.repos:
         return
@@ -604,7 +604,7 @@ def reset_followup(self) -> None:
             job["labels"].append({"name": "codex-ci"})
 
 
-def check_followup(self, pushes: Iterable[str] = ()) -> None:
+def check_followup(self: Prevention, pushes: Iterable[str] = ()) -> None:
     """Inputs: pushed commit ids. Outputs: synchronized status, labels, and closed built jobs. Errors: API errors propagate."""
     _original_check(self, pushes)
     self.close_finished()
