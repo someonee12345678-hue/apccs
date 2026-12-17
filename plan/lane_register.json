@@ -272,20 +272,82 @@
     "opencode_nvidia": {
       "name": "opencode_nvidia",
       "kind": "cloud-agent",
-      "status": "off",
-      "off_reason": "Removed by the Owner, 11 to 16 Dec 2026"
+      "status": "active",
+      "surface": {
+        "type": "label",
+        "repo": "someonee12345678-hue/apccs",
+        "label": "muse-lane",
+        "workflow": "opencode-apccs.yml",
+        "workflow_repo": "someonee12345678-hue/Opencode-"
+      },
+      "can": [
+        "code",
+        "docs",
+        "review"
+      ],
+      "repos": [
+        "someonee12345678-hue/apccs"
+      ],
+      "never": [
+        "kid",
+        "private",
+        "client"
+      ],
+      "limits": {
+        "concurrency": {
+          "value": 1,
+          "evidence": "Opencode- opencode-apccs.yml, one job per run, concurrency group",
+          "checked": "2026-12-17"
+        },
+        "push_workflows": {
+          "value": "unknown",
+          "evidence": "depends on QUEUE_TOKEN's Workflows permission, not yet seen",
+          "checked": "2026-12-17"
+        },
+        "legal": {
+          "value": true,
+          "evidence": "legal jobs go NVIDIA then Groq, never Zen (Opencode- AGENTS.md rule 8)",
+          "checked": "2026-12-17"
+        },
+        "public_repo_only": {
+          "value": true,
+          "evidence": "runs in public Opencode-; takes only jobs for public apccs",
+          "checked": "2026-12-17"
+        }
+      },
+      "best_for": [
+        "code",
+        "docs"
+      ],
+      "known_failures": [
+        {
+          "mode": "timeout",
+          "workaround": "NVIDIA took 1-4 minutes per model call; 45-minute cap, then the next model"
+        },
+        {
+          "mode": "413 on long prompts (Groq)",
+          "workaround": "Groq only for legal work; Zen for the rest"
+        },
+        {
+          "mode": "made no changes",
+          "workaround": "next model in the chain, then oc-failed for the Owner"
+        }
+      ],
+      "cost_rank": 1,
+      "fallback_rank": 2,
+      "why": "Owner, 17 Dec 2026: \"Turn both back on.\" Backup for Codex when it is out of usage."
     },
     "opencode_groq": {
       "name": "opencode_groq",
       "kind": "cloud-agent",
       "status": "off",
-      "off_reason": "Removed by the Owner, 11 to 16 Dec 2026"
+      "off_reason": "Runs inside the opencode_nvidia lane's chain (NVIDIA, then Groq for legal work or Zen for the rest), Owner 17 Dec 2026"
     },
     "opencode_zen": {
       "name": "opencode_zen",
       "kind": "cloud-agent",
       "status": "off",
-      "off_reason": "Removed by the Owner, 11 to 16 Dec 2026"
+      "off_reason": "Runs inside the opencode_nvidia lane's chain (NVIDIA, then Groq for legal work or Zen for the rest), Owner 17 Dec 2026"
     },
     "gemini": {
       "name": "gemini",
