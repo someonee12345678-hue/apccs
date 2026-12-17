@@ -355,6 +355,13 @@ def main() -> None:
     Prevention(api, datetime.now(UTC)).check(pushes)
 
 
+if __name__ == "__main__":
+    main()
+
+
+# apccs #542, appended after the run line (AGENTS.md rule 4). These wrappers take effect when the
+# module is imported, as the tests and an import-based run do; a direct `python3 code/apccs2_prevention.py`
+# runs main() above before they load.
 _original_issue = Prevention.issue
 _original_check = Prevention.check
 
@@ -616,7 +623,3 @@ Prevention.queue = queue_followup
 Prevention.reset = reset_followup
 Prevention.close_finished = close_finished
 Prevention.check = check_followup
-
-
-if __name__ == "__main__":
-    main()
