@@ -31,6 +31,11 @@
       "prompt_shape": "one Repository line naming the public apccs repo; task text before the first --- line; checks list; the builder opens the pull request",
       "batch_size": 1, "research_batch_size": 1, "timeout_minutes": 45, "retries": 1,
       "rate_limit": "free NVIDIA, Groq and Zen limits", "validate": ["pr_exists", "tests_green"], "cleanup": "fresh checkout per job"
+    },
+    "folder_agent": {
+      "prompt_shape": "one Repository line naming apccs; name every file to change or read in backticks, at most 32; no legal text; whole prompt with files under 36,000 characters; the phone opens a draft pull request",
+      "batch_size": 1, "research_batch_size": 1, "timeout_minutes": null, "retries": 2,
+      "rate_limit": "DeepSeek web chat, paced 5 minutes apart, 6 an hour, 30 a day", "validate": ["pr_exists", "tests_green", "no_legal_text"], "cleanup": "fresh managed checkout per job"
     }
   }
 }

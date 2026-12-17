@@ -90,6 +90,106 @@
       "cost_rank": 3,
       "fallback_rank": 1
     },
+    "folder_agent": {
+      "name": "folder_agent",
+      "kind": "phone-chat",
+      "status": "active",
+      "surface": {
+        "type": "phone_queue",
+        "repo": "someonee12345678-hue/apccs",
+        "label": "muse-lane",
+        "workflow": "",
+        "bridge_repo": "someonee12345678-hue/deepseek-phone-bridge",
+        "provider": "DeepSeek",
+        "taken_label": "folder-agent-taken",
+        "held_label": "folder-agent-held"
+      },
+      "can": [
+        "code",
+        "docs"
+      ],
+      "repos": [
+        "someonee12345678-hue/apccs"
+      ],
+      "never": [
+        "legal",
+        "kid",
+        "private",
+        "client"
+      ],
+      "limits": {
+        "concurrency": {
+          "value": 1,
+          "evidence": "deepseek-phone-bridge apccs_relay: one apccs job in flight at a time",
+          "checked": "2026-12-17"
+        },
+        "push_workflows": {
+          "value": false,
+          "evidence": "apccs_relay holds any job that names a .github/ path",
+          "checked": "2026-12-17"
+        },
+        "legal": {
+          "value": false,
+          "evidence": "Owner, 17 Dec 2026: no legal documents to DeepSeek, not even fictional ones; job_protocol.LEGAL_TERMS and the app's ChatPolicy block them",
+          "checked": "2026-12-17"
+        },
+        "chars_per_message": {
+          "value": 36000,
+          "evidence": "deepseek-phone-bridge job_protocol.PROVIDER_CHAR_LIMITS (PR 139); DeepSeek web input about 40,000",
+          "checked": "2026-12-17"
+        },
+        "pacing": {
+          "value": "5 minutes between sends, 6 an hour, 30 a day",
+          "evidence": "deepseek-phone-bridge bridge.PACING_LIMITS defaults",
+          "checked": "2026-12-17"
+        },
+        "files_per_job": {
+          "value": 32,
+          "evidence": "deepseek-phone-bridge job_protocol MAX_FILES",
+          "checked": "2026-12-17"
+        },
+        "needs_files_named": {
+          "value": true,
+          "evidence": "the chatbot can't read the repository; the relay sends only files the job names in backticks",
+          "checked": "2026-12-17"
+        },
+        "runs_on_phone": {
+          "value": true,
+          "evidence": "Termux bridge on the Owner's phone; jobs wait while the phone or the app is off",
+          "checked": "2026-12-17"
+        },
+        "qwen": {
+          "value": "off until Qwen's terms are read (Opencode- #591)",
+          "evidence": "Owner, 17 Dec 2026",
+          "checked": "2026-12-17"
+        }
+      },
+      "best_for": [
+        "code",
+        "docs"
+      ],
+      "known_failures": [
+        {
+          "mode": "phone runner stopped (13-17 Dec 2026)",
+          "workaround": "prevention's stalled check tells the Owner after 3 hours; held jobs go back to Codex after its reset"
+        },
+        {
+          "mode": "app crash on start (0.7.3-0.7.5)",
+          "workaround": "fixed in 0.7.6 (bridge PR 137)"
+        },
+        {
+          "mode": "prompt over 36,000 characters",
+          "workaround": "the bridge refuses it; the relay holds the job for Codex"
+        },
+        {
+          "mode": "reply can't be applied as edit blocks",
+          "workaround": "the bridge asks the chatbot again twice, then the relay holds the job for Codex"
+        }
+      ],
+      "cost_rank": 0,
+      "fallback_rank": 2,
+      "why": "Owner, 17 Dec 2026: \"Chatbot folder watch agent is still better than open code ... more reliable\" and \"Turn OpenCode off\". First backup when Codex is out."
+    },
     "chatgpt": {
       "name": "chatgpt",
       "kind": "chat-model",
@@ -272,7 +372,7 @@
     "opencode_nvidia": {
       "name": "opencode_nvidia",
       "kind": "cloud-agent",
-      "status": "active",
+      "status": "off",
       "surface": {
         "type": "label",
         "repo": "someonee12345678-hue/apccs",
@@ -335,7 +435,8 @@
       ],
       "cost_rank": 1,
       "fallback_rank": 2,
-      "why": "Owner, 17 Dec 2026: \"Turn both back on.\" Backup for Codex when it is out of usage."
+      "why": "Owner, 17 Dec 2026: \"Turn both back on.\" Backup for Codex when it is out of usage.",
+      "off_reason": "Owner, 17 Dec 2026: \"Turn OpenCode off\". Its workflows in Opencode- are disabled; the Folder Agent is the backup when Codex is out."
     },
     "opencode_groq": {
       "name": "opencode_groq",
