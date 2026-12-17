@@ -355,5 +355,268 @@ def main() -> None:
     Prevention(api, datetime.now(UTC)).check(pushes)
 
 
+_original_issue = Prevention.issue
+_original_check = Prevention.check
+
+
+def issue_followup(self, title: str, body: str | None, label: str) -> dict:
+    """Inputs: title, text and label. Outputs: existing or new issue with repeat failures reopened. Errors: API errors propagate."""
+    item = _original_issue(self, title, body, label)
+    if title.startswith("Repeat failure: ") and item.get("state") == "closed":
+        self.api.request(f"issues/{item['number']}", "PATCH", state="open")
+        item["state"] = "open"
+    return item
+
+
+def all_pulls_followup(self) -> list[dict]:
+    """Inputs: repository state. Outputs: all pull requests, cached on the instance. Errors: API errors propagate."""
+    if not hasattr(self, "_pulls_followup"):
+        self._pulls_followup = list(self.api.pages(HOME, "pulls?state=all"))
+    return self._pulls_followup
+
+
+def builder_pulls_followup(self, job: dict) -> list[dict]:
+    """Inputs: job issue. Outputs: pulls with a matching builder head branch. Errors: API errors propagate."""
+    n = job["number"]
+    branches = {f"codex-ci/{n}", f"muse/apccs-{n}"}
+    return [pr for pr in all_pulls_followup(self)
+            if (pr.get("head") or {}).get("ref") in branches]
+
+
+def marker_pull_followup(self, job: dict) -> dict | None:
+    """Inputs: job issue. Outputs: merged pull linked by the Folder Agent built marker. Errors: API errors propagate."""
+    n = job["number"]
+    marker = f"<!-- folder-agent-relay:{n}:built -->"
+    pulls = {pr.get("number"): pr for pr in all_pulls_followup(self)}
+    for comment in self.thread(HOME, n):
+        body = comment.get("body") or ""
+        if marker not in body:
+            continue
+        match = re.search(r"(?:/pull/|#)(\d+)", body)
+        if not match:
+            continue
+        pull = pulls.get(int(match[1]))
+        if pull and pull.get("merged_at"):
+            return pull
+    return None
+
+
+def built_info_followup(self, job: dict) -> dict | None:
+    """Inputs: job issue. Outputs: merged builder pull or marker pull if built. Errors: API errors propagate."""
+    merged = [pr for pr in builder_pulls_followup(self, job) if pr.get("merged_at")]
+    if merged:
+        return max(merged, key=lambda pr: pr["merged_at"])
+    return marker_pull_followup(self, job)
+
+
+def is_built_followup(self, job: dict) -> bool:
+    """Inputs: job issue. Outputs: whether the job is built. Errors: API errors propagate."""
+    return built_info_followup(self, job) is not None
+
+
+def has_open_builder_followup(self, job: dict) -> bool:
+    """Inputs: job issue. Outputs: whether an open builder pull exists. Errors: API errors propagate."""
+    for pull in builder_pulls_followup(self, job):
+        if pull.get("state") == "open" or (pull.get("state") != "closed" and not pull.get("merged_at")):
+            return True
+    return False
+
+
+def has_unmerged_closed_builder_followup(self, job: dict) -> bool:
+    """Inputs: job issue. Outputs: whether a closed unmerged builder pull exists. Errors: API errors propagate."""
+    return any(pull.get("state") == "closed" and not pull.get("merged_at")
+               for pull in builder_pulls_followup(self, job))
+
+
+def is_blocker_followup(self, job: dict) -> bool:
+    """Inputs: job issue. Outputs: whether the job is a blocker. Errors: API errors propagate."""
+    if job.get("state") == "closed":
+        return False
+    if "codex-ci" not in labels(job):
+        return False
+    if is_built_followup(self, job):
+        return False
+    if "codex-taken" not in labels(job):
+        return True
+    return has_open_builder_followup(self, job)
+
+
+def failures_followup(self, state: dict) -> tuple[list[str], dict]:
+    """Inputs: saved workflow history. Outputs: fresh escalation rows and runs. Errors: API errors propagate."""
+    runs = {}
+    modes = fm.load_modes()
+    pending = state.setdefault("pending", {})
+    cutoff = self.now - timedelta(hours=48)
+    for repo in self.api.repos:
+        since = moment(state[repo]) if repo in state else self.now - timedelta(days=7)
+        runs[repo] = self.api.list_runs(repo, since)
+        batch = runs[repo]
+        unfinished = [moment(r["created_at"]) for r in batch if not r.get("conclusion")]
+        state[repo] = min([self.now - timedelta(hours=3), *unfinished]).isoformat()
+        for r in batch:
+            if r["conclusion"] == "success":
+                for group in pending.values():
+                    stream = group.get(repo + ":" + r["name"])
+                    if stream and r["created_at"] >= stream["last"]:
+                        group.pop(repo + ":" + r["name"])
+        passed = {}
+        for r in batch:
+            if r["conclusion"] == "success":
+                passed[r["name"]] = max(passed.get(r["name"], ""), r["created_at"])
+        recent = state.setdefault("seen", {}).setdefault(repo, {})
+        seen = {url for url, stamp in recent.items() if moment(stamp) >= since}
+        state["seen"][repo] = {url: recent[url] for url in seen}
+
+        class Window:
+            run_error_lines = self.api.run_error_lines
+
+            def list_runs(self, source: str, start: datetime) -> list[dict]:
+                """Inputs: repository and start time. Outputs: fresh workflow runs in scope. Errors: API errors propagate."""
+                return [r for r in batch if r["created_at"] > passed.get(r["name"], "")
+                        and moment(r["created_at"]) >= cutoff
+                        and r["html_url"] not in seen]
+
+        for trace in fm.collect(since, Window(), (repo,), self.now):
+            trace_time = trace["time"]
+            if not isinstance(trace_time, datetime):
+                trace_time = moment(trace_time)
+            elif trace_time.tzinfo is None:
+                trace_time = trace_time.replace(tzinfo=UTC)
+            if trace_time < cutoff:
+                continue
+            mode = fm.code(trace, modes)
+            if not mode:
+                continue
+            group = pending.setdefault(mode, {})
+            stream = group.setdefault(repo + ":" + trace["workflow"],
+                                      {"links": [], "count": 0, "last": ""})
+            if stream.get("last") and moment(stream["last"]) < cutoff:
+                stream["count"] = 0
+                stream["links"] = []
+                stream["last"] = ""
+            link = trace["run_link"]
+            if link in stream["links"]:
+                continue
+            stream["count"] += 1
+            stream["links"] = (stream["links"] + [link])[-10:]
+            stamp = trace_time.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+            state["seen"][repo][link] = stamp
+            if stamp >= stream["last"]:
+                stream["last"] = stamp
+                stream["error"] = " ".join(fm.redact(x) for x in trace["error_lines"][:3])[:400]
+    rows = []
+    for mode, group in pending.items():
+        fresh = {}
+        for key, stream in group.items():
+            if not stream.get("last") or moment(stream["last"]) < cutoff:
+                continue
+            repo = key.split(":", 1)[0]
+            seen_repo = state.get("seen", {}).get(repo, {})
+            links = [url for url in stream.get("links", [])
+                     if url in seen_repo and moment(seen_repo[url]) >= cutoff]
+            if not links:
+                continue
+            fresh[key] = dict(stream, links=links, count=len(links))
+        if not fresh:
+            continue
+        count = sum(x["count"] for x in fresh.values())
+        if count < 3:
+            continue
+        last = max(fresh.values(), key=lambda x: x["last"])
+        error = last["error"].replace("<", "&lt;").replace("@", "＠").replace("\n", " ")
+        rows.append(f"- {mode} × {count} [last run]({last['links'][-1]}) {error}")
+        links = [url for stream in fresh.values() for url in stream["links"]]
+        self.issue("Repeat failure: " + mode, error + "\n\n" + "\n".join(links), "codex-ci-fix")
+    return rows, runs
+
+
+def queue_followup(self) -> None:
+    """Inputs: open jobs and pull requests. Outputs: reconciled wait labels. Errors: API errors propagate."""
+    blockers = []
+    for item in self.items[HOME]:
+        if "pull_request" in item:
+            files = self.api.pages(HOME, f"pulls/{item['number']}/files")
+            blockers.append(dict(item, files=[f["filename"] for f in files]))
+    for job in sorted(self.jobs, key=lambda i: i["number"]):
+        active = job.get("state") != "closed" and "codex-ci" in labels(job)
+        if active and is_blocker_followup(self, job):
+            wanted = {f"waits-on-#{n}" for n in files_overlap(job["body"], blockers)}
+            blockers.append(job)
+        else:
+            wanted = set()
+        existing = {x for x in labels(job) if re.fullmatch(r"waits-on-#\d+", x)}
+        for name in wanted ^ existing:
+            self.label(job, name, name in wanted)
+
+
+def close_finished(self) -> None:
+    """Inputs: open job issues. Outputs: built jobs commented and closed. Errors: API errors propagate."""
+    for job in sorted(self.jobs, key=lambda i: i["number"]):
+        if job.get("state") == "closed" or "hold" in labels(job):
+            continue
+        if has_open_builder_followup(self, job) or has_unmerged_closed_builder_followup(self, job):
+            continue
+        info = built_info_followup(self, job)
+        if not info:
+            continue
+        n = job["number"]
+        pull = info["number"]
+        date = moment(info["merged_at"]).date().isoformat()
+        message = f"Done: built as #{pull}, merged {date}."
+        if not any(c.get("body") == message for c in self.thread(HOME, n)):
+            self.api.request(f"issues/{n}/comments", body=message)
+        self.api.request(f"issues/{n}", "PATCH", state="closed")
+        job["state"] = "closed"
+
+
+def reset_followup(self) -> None:
+    """Inputs: Muse handoff threads. Outputs: expired jobs returned to Codex only when handoff is readable. Errors: API errors propagate."""
+    if BUILD not in self.api.repos:
+        return
+    for job in self.jobs:
+        if "muse-lane" not in labels(job) or "hold" in labels(job):
+            continue
+        n = job["number"]
+        comments = self.thread(HOME, n)
+        usage = [(c, m[1]) for c in comments if c["user"]["login"] in BOTS
+                 if (m := re.search(r"USAGE: Codex OUT · resets ([^\n]+)", c["body"]))]
+        if not usage:
+            continue
+        comment, raw = usage[-1]
+        try:
+            due = moment(raw)
+        except ValueError:
+            due = moment(comment["created_at"]) + timedelta(hours=5)
+        if due > self.now:
+            continue
+        links = [int(m[1]) for c in comments if c["user"]["login"] in BOTS
+                 if (m := re.search(r"ChatGPT/Codex has this as Opencode- #(\d+)", c["body"]))]
+        if not links and any("muse_handoffs" in (c.get("body") or "") for c in comments):
+            continue
+        if links and any(c["user"]["login"] not in BOTS for c in self.thread(BUILD, links[-1])):
+            continue
+        self.label(job, "codex-ci")
+        message = f"Back on Codex after reset. <!-- returned:{comment['id']} -->"
+        if not any(c["body"] == message for c in comments):
+            self.api.request(f"issues/{n}/comments", body=message)
+        self.label(job, "muse-lane", False)
+        if "codex-ci" not in labels(job):
+            job["labels"].append({"name": "codex-ci"})
+
+
+def check_followup(self, pushes: Iterable[str] = ()) -> None:
+    """Inputs: pushed commit ids. Outputs: synchronized status, labels, and closed built jobs. Errors: API errors propagate."""
+    _original_check(self, pushes)
+    self.close_finished()
+
+
+Prevention.issue = issue_followup
+Prevention.failures = failures_followup
+Prevention.queue = queue_followup
+Prevention.reset = reset_followup
+Prevention.close_finished = close_finished
+Prevention.check = check_followup
+
+
 if __name__ == "__main__":
     main()
