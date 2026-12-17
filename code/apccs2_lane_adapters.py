@@ -85,3 +85,65 @@ class Copilot:
 
 
 ADAPTERS = {"label": Label, "copilot": Copilot}
+
+
+class PhoneQueue:
+    """The Folder Agent on the Owner's phone takes apccs jobs that carry the lane label.
+
+    Its relay (deepseek-phone-bridge apccs_relay.py) marks a job it took with the
+    lane's taken_label and a job it can't do with held_label. A job that sits with
+    neither for STALE_HOURS means the phone isn't taking jobs."""
+
+    STALE_HOURS = 3
+    SKIP = {"hold", "held", "blocked", "codex-failed"}
+
+    @staticmethod
+    def waiting(lane: dict, jobs: object) -> list[dict]:
+        """Inputs: lane record and an issue list from the GitHub API.
+        Outputs: open jobs with the lane label that the phone has not marked.
+        Errors: none; anything that isn't a list of issues counts as no jobs."""
+        surface = lane["surface"]
+        marks = PhoneQueue.SKIP | {surface["taken_label"], surface["held_label"]}
+        rows = jobs if isinstance(jobs, list) else []
+        return [job for job in rows if isinstance(job, dict) and "pull_request" not in job
+                and surface["label"] in {x.get("name") for x in job.get("labels", [])}
+                and not marks & {x.get("name") for x in job.get("labels", [])}]
+
+    @staticmethod
+    def status(lane: dict, client: object, now: object=None) -> tuple[bool, str]:
+        """Inputs: lane, client, optional current UTC datetime.
+        Outputs: Readiness and reason.
+        Errors: Invalid input or unavailable service."""
+        from datetime import datetime, timedelta, timezone
+        surface = lane["surface"]
+        label = quote(surface["label"], safe="")
+        if not client.get(f"repos/{surface['repo']}/labels/{label}"):
+            return False, "label missing"
+        now = now or datetime.now(timezone.utc)
+        jobs = client.get(f"repos/{surface['repo']}/issues?state=open&labels={label}&per_page=100")
+        for job in PhoneQueue.waiting(lane, jobs):
+            stamp = job.get("updated_at") or job.get("created_at") or ""
+            try:
+                seen = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+            except ValueError:
+                continue
+            if now - seen > timedelta(hours=PhoneQueue.STALE_HOURS):
+                return False, f"phone not taking jobs: #{job.get('number')} waiting since {stamp}"
+        return True, "ready"
+
+    @staticmethod
+    def dispatch(lane: dict, job_text: str | dict, client: object) -> object:
+        """Inputs: lane, job_text, client
+        Outputs: Issue or label response; the phone's relay picks the job up from the label.
+        Errors: Invalid input or unavailable service."""
+        return Label.dispatch(lane, job_text, client)
+
+    @staticmethod
+    def result(lane: dict, ref: int, client: object) -> object:
+        """Inputs: lane, ref, client
+        Outputs: Issue details.
+        Errors: Invalid input or unavailable service."""
+        return Label.result(lane, ref, client)
+
+
+ADAPTERS["phone_queue"] = PhoneQueue
