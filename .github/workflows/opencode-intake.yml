@@ -1,0 +1,47 @@
+# OpenCode intake (Owner, 17 Dec 2026: "Build that route").
+# When Codex is out of usage it hands the job off (label muse-lane), and OpenCode builds it in
+# the public Opencode- repository, where its model keys and free minutes are. Opencode- holds
+# no key that can write apccs, so it saves the build in its apccs-builds branch. This job reads
+# that branch, pushes the build to opencode-ci/<job> with apccs's own built-in token, opens the
+# pull request for the Owner to merge, and starts the APCCS tests on it.
+# It never runs the built code. Builds that change workflow files wait for Codex, because the
+# built-in token can't push them. Logic: code/apccs2_opencode_intake.py.
+name: OpenCode intake
+
+# Events: a job handed off to OpenCode (muse-lane added) or retried (oc-failed removed).
+# Opencode- can't send apccs an event when a build is saved, so the clock is the backup.
+on:
+  issues:
+    types: [labeled, unlabeled]
+  schedule:
+    - cron: '26,56 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+  actions: write
+
+concurrency:
+  group: opencode-intake
+  cancel-in-progress: false
+
+jobs:
+  intake:
+    if: >-
+      github.repository == 'someonee12345678-hue/apccs' &&
+      (github.event_name != 'issues' ||
+      (github.event.action == 'labeled' && github.event.label.name == 'muse-lane') ||
+      (github.event.action == 'unlabeled' && github.event.label.name == 'oc-failed'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Open pull requests for saved OpenCode builds
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -u -I code/apccs2_opencode_intake.py
