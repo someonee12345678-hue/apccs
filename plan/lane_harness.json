@@ -26,6 +26,11 @@
       "prompt_shape": "Complete one task within one Actions session.",
       "batch_size": 1, "timeout_minutes": 59, "retries": 1, "retryable": ["rate-limit"],
       "rate_limit": "one Actions session", "validate": ["pr_exists", "tests_green"], "cleanup": ""
+    },
+    "opencode_nvidia": {
+      "prompt_shape": "one Repository line naming the public apccs repo; task text before the first --- line; checks list; the builder opens the pull request",
+      "batch_size": 1, "research_batch_size": 1, "timeout_minutes": 45, "retries": 1,
+      "rate_limit": "free NVIDIA, Groq and Zen limits", "validate": ["pr_exists", "tests_green"], "cleanup": "fresh checkout per job"
     }
   }
 }
