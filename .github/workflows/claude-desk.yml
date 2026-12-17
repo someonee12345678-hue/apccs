@@ -1,0 +1,30 @@
+name: Claude desk
+on:
+  schedule:
+    - cron: '*/30 * * * *'
+  workflow_dispatch:
+  issues:
+    types: [opened, edited, reopened, closed, labeled, unlabeled]
+  issue_comment:
+    types: [created, edited, deleted]
+permissions:
+  contents: read
+  actions: read
+  issues: write
+  pull-requests: read
+  checks: read
+  statuses: read
+concurrency:
+  group: claude-desk
+  cancel-in-progress: false
+jobs:
+  refresh:
+    if: github.event.issue == null || github.event.issue.title == 'Claude desk (auto)'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 code/apccs2_claude_desk.py
+        env:
+          GH_TOKEN: ${{ github.token }}
