@@ -1,0 +1,8 @@
+{
+  "codex": {"lane":"codex","source":"Workflows #102 Factory usage and apccs Codex CI OUT comments (7 days)","reads":"automatic","note":"5-hour and weekly windows"},
+  "claude": {"lane":null,"source":"Claude desk (auto)","reads":"automatic","note":"Estimated Claude weekly usage when available, otherwise none"},
+  "chatgpt": {"lane":"chatgpt","source":"Owner comments on Usage (auto)","reads":"owner_reading","note":"chatgpt NN%"},
+  "github_actions": {"lane":null,"source":"Private repository workflow timing","reads":"automatic","note":"Current month billable minutes"},
+  "copilot": {"lane":"copilot","source":null,"reads":"none","note":"Future lane, not connected"},
+  "deepseek_kado": {"lane":"deepseek_kado","source":null,"reads":"none","note":"Kado has no visible meter"}
+}
