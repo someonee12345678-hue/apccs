@@ -136,3 +136,29 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
+
+_before_job_needs = job_needs
+_before_route = route
+
+
+def _url_research(issue: dict) -> bool:
+    """Inputs: Job text. Outputs: Research with a URL. Errors: Invalid text."""
+    text = (issue.get("title") or "") + "\n" + (issue.get("body") or "")
+    return bool(re.search(r"\bresearch\b", text, re.I) and re.search(r"https?://", text, re.I))
+
+
+def job_needs(issue: dict, profile: str | dict | None = None) -> dict:
+    """Inputs: Job and profile. Outputs: Requirements including URL access. Errors: Invalid job."""
+    needs = _before_job_needs(issue, profile)
+    if _url_research(issue):
+        needs["web"] = True
+    return needs
+
+
+def route(issue: dict, register: dict, observed: dict, now: datetime | str, client: object) -> dict:
+    """Inputs: Job and lane state. Outputs: Lane decision. Errors: Invalid job or register."""
+    # The original route recomputes web access from the issue after calling job_needs.
+    if _url_research(issue):
+        issue = dict(issue, web=True)
+    return _before_route(issue, register, observed, now, client)

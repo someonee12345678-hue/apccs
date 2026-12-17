@@ -37,3 +37,4 @@ The Part 2 test file should finish in about 5 seconds; if it grows past that, re
 Before any work, read `plan/RULEBOOK.md` and `plan/QUESTION_LEDGER.csv` in the apccs repository (someonee12345678-hue/apccs). If a ledger row answers your question, use it instead of asking the Owner.
 
 New Mission Control features go in code/apccs2_panels/ and web/mission_panels/ — do not append to apccs_mission_server.py or dashboard.js.
+No job goes to a lane that plan/lane_register.json says can't do it. Before any merge or new job, read the 'Lane register (auto)' issue; a cause marked escalate goes to the Owner, never retried.

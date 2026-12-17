@@ -347,5 +347,29 @@ class AutoMergeV3GuardTests(unittest.TestCase):
                                             branch=branch, head_repo=repo)[1], [])
 
 
+class MainAncestryTests(unittest.TestCase):
+    def test_2_newest_test_ancestry(self) -> None:
+        """Inputs: Fake PR checks. Outputs: Verdict and update request. Errors: Assertion failures."""
+        from unittest.mock import Mock
+
+        github = Mock()
+        older = dict(check(rules.TEST_CHECK), id=1, head_sha="old")
+        newest = dict(check(rules.TEST_CHECK), id=2, head_sha=HEAD)
+        github.pages.side_effect = [[{"filename": "code/feature.py"}], [newest, older], [], []]
+        github.request.side_effect = [{"sha": SQUASH}, {"status": "diverged"}, {}]
+        with patch.object(rules, "guard_check", return_value=check(rules.GUARD_CHECK)):
+            reason = rules.merge_problem(github, dict(PULL, merge_commit_sha=None))
+        self.assertEqual(reason, "behind main")
+        github.request.assert_called_with("GET", f"compare/{SQUASH}...{HEAD}?per_page=1")
+        rules.waiting_card(github, 42, reason, True)
+        self.assertEqual(github.request.call_count, 2)
+        rules.waiting_card(github, 42, reason, False)
+        github.request.assert_called_with("PUT", "pulls/42/update-branch", {})
+        github.pages.side_effect = [[older, newest], []]
+        github.request.side_effect = [{"sha": SQUASH}, {"status": "ahead"}]
+        checks = rules.latest_checks(github, dict(PULL, merge_commit_sha=None))
+        self.assertIsNone(rules.check_problem(checks, check(rules.GUARD_CHECK)))
+
+
 if __name__ == "__main__":
     unittest.main()
