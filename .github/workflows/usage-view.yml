@@ -12,7 +12,13 @@ permissions:
 concurrency: usage-view
 jobs:
   refresh:
-    if: github.event_name != 'issue_comment' || github.event.issue.title == 'Usage (auto)' || contains(github.event.comment.body, 'USAGE: Codex OUT')
+    # The colon in 'USAGE: Codex OUT' ended this plain scalar, so the whole file
+    # was invalid YAML and every run failed at startup with no job. A block
+    # scalar keeps the colon inside the value.
+    if: >-
+      github.event_name != 'issue_comment'
+      || github.event.issue.title == 'Usage (auto)'
+      || contains(github.event.comment.body, 'USAGE: Codex OUT')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -22,3 +28,4 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           FIXIT_READ_TOKEN: ${{ secrets.FIXIT_READ_TOKEN }}
+          CONDUCTOR_TOKEN: ${{ secrets.CONDUCTOR_TOKEN }}

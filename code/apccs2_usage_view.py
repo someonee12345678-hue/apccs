@@ -33,9 +33,15 @@ def local(value: str) -> str:
 class GitHub:
     def request(self, path: str, method: str="GET", data: dict | None=None, cross: bool=False) -> dict | list | None:
         """Inputs: API path, method and credentials selector. Outputs: decoded response. Errors: missing credential or HTTP failure."""
-        key = "FIXIT_READ_TOKEN" if cross else "GITHUB_TOKEN"
-        if not os.getenv(key):
-            raise ValueError(f"missing {key}")
+        # A cross-repository read uses whichever reader credential is configured.
+        # Before 18 Dec 2026 this demanded FIXIT_READ_TOKEN, a secret that has
+        # never existed here, so every cross-repository read raised instead of
+        # reading. Fall back to CONDUCTOR_TOKEN, then to the run's own token,
+        # which can read a public repository.
+        keys = ("FIXIT_READ_TOKEN", "CONDUCTOR_TOKEN", "GITHUB_TOKEN") if cross else ("GITHUB_TOKEN",)
+        key = next((name for name in keys if os.getenv(name)), "")
+        if not key:
+            raise ValueError("missing " + " or ".join(keys))
         req = Request("https://api.github.com" + path, method=method,
                       data=json.dumps(data).encode() if data else None,
                       headers={"Authorization": "Bearer " + os.environ[key],
