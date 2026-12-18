@@ -127,7 +127,15 @@ class Client:
         Errors: invalid input or API failure."""
         env = os.environ.copy()
         if not path.startswith(HOME + "/"):
-            env["GH_TOKEN"] = env["FIXIT_READ_TOKEN"]
+            # Reading another repository. Use a cross-repo token when one is configured, and
+            # otherwise leave the default GH_TOKEN alone. Before 18 Dec 2026 this line assigned
+            # FIXIT_READ_TOKEN unconditionally; that secret has never existed, so every
+            # cross-repo read ran with an empty token, exited 4, and took the whole scheduled
+            # run down with it. The router has crashed on every run since. An absent optional
+            # secret must not replace a working one.
+            cross = env.get("FIXIT_READ_TOKEN") or env.get("CONDUCTOR_TOKEN") or ""
+            if cross:
+                env["GH_TOKEN"] = cross
         args = ["gh", "api", path, "-X", method]
         if payload is not None:
             args.extend(["--input", "-"])
@@ -168,7 +176,16 @@ def collect(client: object, register: dict, now: datetime, usage: dict) -> Itera
     for name in ("chatgpt", "deepseek_kado"):
         surface = register["lanes"][name]["surface"]
         path = "repos/" + surface["repo"] + "/issues"
-        for job in client.rows(path + "?state=closed&labels=" + surface["label"]):
+        # A repository this run cannot read must cost its own lane, never the whole run. The
+        # Owner's standing rule is that a failure never stalls the program; before 18 Dec 2026
+        # one unreadable repository raised here and killed every later lane, the Codex section
+        # and the register refresh with it.
+        try:
+            closed = list(client.rows(path + "?state=closed&labels=" + surface["label"]))
+        except subprocess.CalledProcessError:
+            usage.setdefault(name, {})["state"] = "unreadable"
+            continue
+        for job in closed:
             if "pull_request" in job:
                 continue
             notes = [c["body"] or "" for c in client.rows(f"{path}/{job['number']}/comments")
