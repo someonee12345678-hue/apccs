@@ -133,7 +133,11 @@ class Client:
             # cross-repo read ran with an empty token, exited 4, and took the whole scheduled
             # run down with it. The router has crashed on every run since. An absent optional
             # secret must not replace a working one.
-            cross = env.get("FIXIT_READ_TOKEN") or env.get("CONDUCTOR_TOKEN") or ""
+            # CONDUCTOR_TOKEN is deliberately NOT used: it is a copy of
+            # BUILDER_TOKEN, which can write secrets, and this repository is
+            # public. Every repository this reads is public, so the run's own
+            # token is enough.
+            cross = env.get("FIXIT_READ_TOKEN") or ""
             if cross:
                 env["GH_TOKEN"] = cross
         args = ["gh", "api", path, "-X", method]
