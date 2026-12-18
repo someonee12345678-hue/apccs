@@ -16,9 +16,9 @@ jobs:
     # was invalid YAML and every run failed at startup with no job. A block
     # scalar keeps the colon inside the value.
     # This repository is public, so anyone on the internet can comment on an
-    # issue. This job holds CONDUCTOR_TOKEN, so a comment must not be able to
-    # start it unless the Owner wrote the comment. The schedule and the manual
-    # run are unaffected.
+    # issue. A comment must not be able to start a job that holds any token,
+    # so only the Owner's comment counts. The schedule and the manual run are
+    # unaffected.
     if: >-
       github.event_name != 'issue_comment'
       || (github.event.comment.user.login == github.repository_owner
@@ -33,4 +33,3 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           FIXIT_READ_TOKEN: ${{ secrets.FIXIT_READ_TOKEN }}
-          CONDUCTOR_TOKEN: ${{ secrets.CONDUCTOR_TOKEN }}
