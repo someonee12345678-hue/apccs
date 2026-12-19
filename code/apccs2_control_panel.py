@@ -934,3 +934,60 @@ def run_panel_server(config: dict, host: str = "127.0.0.1", port: int = DEFAULT_
         pass
     finally:
         server.server_close()
+
+
+class _PanelLaunchReady:
+    """Inputs: an optional caller event. Outputs: startup notification. Errors: none."""
+
+    def __init__(self, event: threading.Event | None) -> None:
+        """Inputs: an optional event. Outputs: a notifier. Errors: none."""
+        self.event = event
+
+    def set(self) -> None:
+        """Inputs: the server's assigned attributes. Outputs: the address and caller notification. Errors: none."""
+        print("Control panel: http://127.0.0.1:" + str(self.server_port), flush=True)
+        if self.event is not None:
+            self.event.server_port = self.server_port
+            self.event.server = self.server
+            self.event.set()
+
+
+def launch_panel(ready_event: threading.Event | None = None) -> None:
+    """Inputs: an optional ready event and ~/.apccs_panel.json.
+    Outputs: the local server and its address. Errors: CP_BAD_SETTINGS, CP_BAD_PORT or server errors.
+    """
+    try:
+        settings = json.loads((Path.home() / ".apccs_panel.json").read_text(encoding="utf-8"),
+                              parse_constant=_refuse_constant)
+    except (OSError, UnicodeError, ValueError) as error:
+        raise _error("CP_BAD_SETTINGS", "cannot read valid panel settings") from error
+    if not isinstance(settings, dict) or set(settings) - {"repo_root", "port", "web_dir"}:
+        raise _error("CP_BAD_SETTINGS", "settings must contain repo_root and optional port and web_dir")
+    root = settings.get("repo_root")
+    if not isinstance(root, str) or not root.strip() or not Path(root).is_dir():
+        raise _error("CP_BAD_SETTINGS", "repo_root must name a folder")
+    port = settings.get("port", DEFAULT_PORT)
+    if not _is_whole(port) or not 0 <= port <= 65535:
+        raise _error("CP_BAD_PORT", "port must be a whole number from 0 to 65535")
+    if "web_dir" in settings and (not isinstance(settings["web_dir"], str)
+                                  or not settings["web_dir"].strip()
+                                  or not Path(settings["web_dir"]).is_dir()):
+        raise _error("CP_BAD_SETTINGS", "web_dir must name a folder")
+    config = {"repo_root": root, "port": port,
+              "install": {"project_id": "apccs", "version": "1.0.0",
+                          "paths": ["code/apccs2_control_panel.py", "web/panel/index.html"]}}
+    if "web_dir" in settings:
+        config["web_dir"] = settings["web_dir"]
+    conn = sqlite3.connect(":memory:", check_same_thread=False)
+    config["conn"] = conn
+    try:
+        run_panel_server(config, port=port, ready_event=_PanelLaunchReady(ready_event))
+    finally:
+        conn.close()
+
+
+if __name__ == "__main__":
+    try:
+        launch_panel()
+    except ValueError as error:
+        raise SystemExit(str(error)) from error
