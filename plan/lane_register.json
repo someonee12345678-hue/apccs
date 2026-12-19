@@ -18,7 +18,6 @@
         "research",
         "workflow",
         "ui",
-        "phone",
         "model",
         "review",
         "docs"
@@ -31,6 +30,11 @@
       ],
       "never": [],
       "limits": {
+        "phone": {
+          "value": false,
+          "evidence": "missing-pr: https://github.com/someonee12345678-hue/Workflows/actions/runs/48879307298 https://github.com/someonee12345678-hue/Workflows/actions/runs/48920672110 https://github.com/someonee12345678-hue/Workflows/actions/runs/48921708076",
+          "checked": "2026-12-19"
+        },
         "legal": {
           "value": true,
           "evidence": "Owner's UCLRCDE work runs on Codex and ChatGPT",
