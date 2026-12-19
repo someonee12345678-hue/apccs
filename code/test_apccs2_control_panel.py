@@ -292,41 +292,36 @@ class ApccsBatchCP1Tests(unittest.TestCase):
 
 
 class ApccsPanelLaunchTests(unittest.TestCase):
-    """Inputs: temporary settings and loopback requests. Outputs: launcher checks. Errors: assertions."""
+    """Inputs: settings and loopback requests. Outputs: launcher checks. Errors: assertions."""
 
     print("Canary check: INSTALL = ONCE -> doorway", flush=True)
 
     def test_cp1_05_launcher_serves_panel(self) -> None:
-        """Inputs: temporary settings with port 0. Outputs: the panel and actual address. Errors: assertions."""
-        import contextlib
-        import io
-        import tempfile
+        """Inputs: simulated settings with port 0. Outputs: the panel and actual address. Errors: assertions."""
         from unittest.mock import patch
 
-        with tempfile.TemporaryDirectory() as home:
-            (Path(home) / ".apccs_panel.json").write_text(
-                json.dumps({"repo_root": str(ROOT), "port": 0, "web_dir": str(PANEL_DIR)}), encoding="utf-8")
+        with patch.object(cp.Path, "home") as home, patch("builtins.print") as output:
+            home.return_value.__truediv__.return_value.read_text.return_value = json.dumps(
+                {"repo_root": str(ROOT), "port": 0, "web_dir": str(PANEL_DIR)})
             ready = threading.Event()
-            output = io.StringIO()
-            with patch.object(cp.Path, "home", return_value=Path(home)), contextlib.redirect_stdout(output):
-                worker = threading.Thread(target=cp.launch_panel, kwargs={"ready_event": ready}, daemon=True)
-                worker.start()
-                self.assertTrue(ready.wait(10))
-                try:
-                    port = ready.server_port
-                    self.assertGreater(port, 0)
-                    status, _, page = _fetch(port, "GET", "/")
-                    self.assertEqual(status, 200)
-                    self.assertIn("Control panel", page)
-                    origin = "http://127.0.0.1:" + str(port)
-                    _, _, first = _fetch(port, "POST", "/api/panel/home/install_check", {}, origin)
-                    _, _, second = _fetch(port, "POST", "/api/panel/home/install_check", {}, origin)
-                    self.assertEqual((first["decision"], second["decision"]), ("INSTALLED", "ALREADY_INSTALLED"))
-                    self.assertEqual(output.getvalue(), "Control panel: " + origin + "\n")
-                finally:
-                    ready.server.shutdown()
-                    worker.join(10)
-                self.assertFalse(worker.is_alive())
+            worker = threading.Thread(target=cp.launch_panel, kwargs={"ready_event": ready}, daemon=True)
+            worker.start()
+            self.assertTrue(ready.wait(10))
+            try:
+                port = ready.server_port
+                self.assertGreater(port, 0)
+                status, _, page = _fetch(port, "GET", "/")
+                self.assertEqual(status, 200)
+                self.assertIn("Control panel", page)
+                origin = "http://127.0.0.1:" + str(port)
+                _, _, first = _fetch(port, "POST", "/api/panel/home/install_check", {}, origin)
+                _, _, second = _fetch(port, "POST", "/api/panel/home/install_check", {}, origin)
+                self.assertEqual((first["decision"], second["decision"]), ("INSTALLED", "ALREADY_INSTALLED"))
+                output.assert_called_once_with("Control panel: " + origin, flush=True)
+            finally:
+                ready.server.shutdown()
+                worker.join(10)
+            self.assertFalse(worker.is_alive())
 
     def test_cp1_05_launcher_refuses_missing_settings(self) -> None:
         """Inputs: an empty temporary home. Outputs: a CP_ refusal. Errors: assertions."""
@@ -339,21 +334,20 @@ class ApccsPanelLaunchTests(unittest.TestCase):
 
     def test_cp1_05_launcher_refuses_bad_settings(self) -> None:
         """Inputs: invalid ports and settings. Outputs: CP_ refusals. Errors: assertions."""
-        import tempfile
         from unittest.mock import patch
 
-        with tempfile.TemporaryDirectory() as home, patch.object(cp.Path, "home", return_value=Path(home)):
-            path = Path(home) / ".apccs_panel.json"
+        with patch.object(cp.Path, "home") as home:
+            reader = home.return_value.__truediv__.return_value.read_text
             for port in (-1, 65536, True, "8766"):
-                path.write_text(json.dumps({"repo_root": str(ROOT), "port": port}), encoding="utf-8")
+                reader.return_value = json.dumps({"repo_root": str(ROOT), "port": port})
                 with self.assertRaisesRegex(ValueError, "^CP_BAD_PORT:"):
                     cp.launch_panel()
             for settings in ({}, {"repo_root": str(ROOT), "extra": 1},
                              {"repo_root": str(ROOT), "web_dir": 3}):
-                path.write_text(json.dumps(settings), encoding="utf-8")
+                reader.return_value = json.dumps(settings)
                 with self.assertRaisesRegex(ValueError, "^CP_BAD_SETTINGS:"):
                     cp.launch_panel()
-            path.write_text("{", encoding="utf-8")
+            reader.return_value = "{"
             with self.assertRaisesRegex(ValueError, "^CP_BAD_SETTINGS:"):
                 cp.launch_panel()
 
