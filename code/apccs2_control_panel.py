@@ -934,3 +934,62 @@ def run_panel_server(config: dict, host: str = "127.0.0.1", port: int = DEFAULT_
         pass
     finally:
         server.server_close()
+
+
+class _LauncherReady:
+    """Relay server readiness after printing the address."""
+
+    def __init__(self, event: threading.Event | None) -> None:
+        """Inputs: an optional event. Outputs: a readiness relay. Errors: none."""
+        self.event = event
+
+    def set(self) -> None:
+        """Inputs: the server attributes. Outputs: the address and optional event. Errors: none."""
+        print("Control panel: http://127.0.0.1:" + str(self.server_port), flush=True)
+        if self.event is not None:
+            self.event.server_port = self.server_port
+            self.event.server = self.server
+            self.event.set()
+
+
+def launch_panel(ready_event: threading.Event | None = None) -> None:
+    """Inputs: an optional readiness event; settings are read from the user's home.
+
+    Outputs: the address, then serves until shutdown. Errors: CP_BAD_SETTINGS or CP_BAD_PORT on invalid settings.
+    Install-check history exists only until this process stops.
+    """
+    try:
+        text = (Path.home() / ".apccs_panel.json").read_text(encoding="utf-8")
+        settings = _json_object(text)
+    except (OSError, UnicodeError, ValueError) as error:
+        raise _error("CP_BAD_SETTINGS", "cannot read a valid .apccs_panel.json") from error
+    if set(settings) - {"repo_root", "port", "web_dir"}:
+        raise _error("CP_BAD_SETTINGS", "unknown settings key")
+    root = settings.get("repo_root")
+    if not isinstance(root, str) or not root.strip() or not Path(root).is_dir():
+        raise _error("CP_BAD_SETTINGS", "repo_root must be an existing folder")
+    if "web_dir" in settings:
+        web_dir = settings["web_dir"]
+        if not isinstance(web_dir, str) or not web_dir.strip() or not Path(web_dir).is_dir():
+            raise _error("CP_BAD_SETTINGS", "web_dir must be an existing folder")
+    port = settings.get("port", DEFAULT_PORT)
+    if not _is_whole(port) or not 0 <= port <= 65535:
+        raise _error("CP_BAD_PORT", "port must be a whole number from 0 to 65535")
+    conn = sqlite3.connect(":memory:", check_same_thread=False)
+    try:
+        config = {"repo_root": root, "port": port, "conn": conn,
+                  "install": {"project_id": "apccs", "version": "1.0.0",
+                              "paths": ["code/apccs2_control_panel.py"] +
+                                       ["web/panel/" + name for name in PANEL_FILES]}}
+        if "web_dir" in settings:
+            config["web_dir"] = settings["web_dir"]
+        run_panel_server(config, port=port, ready_event=_LauncherReady(ready_event))
+    finally:
+        conn.close()
+
+
+if __name__ == "__main__":
+    try:
+        launch_panel()
+    except (ValueError, OSError) as error:
+        raise SystemExit(str(error) if isinstance(error, ValueError) else "CP_SERVER_ERROR: " + str(error))
