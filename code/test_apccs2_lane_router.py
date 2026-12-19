@@ -21,6 +21,11 @@ class LaneTests(unittest.TestCase):
         super().__init__(method)
         self.register = load()
         self.lanes = self.register["lanes"]
+        # The December 16 routing scenarios predate the missing-pr restriction.
+        codex = self.lanes["codex"]
+        codex["can"].append("research")
+        codex["best_for"].append("research")
+        codex["limits"].pop("research")
         self.client = Mock()
         self.client.get.return_value = {"state": "active", "workflow_runs": []}
 
@@ -153,6 +158,22 @@ class RouterPartTwoTests(unittest.TestCase):
             result = route({"title": f"Research {scheme}://example.com"}, *args)
             self.assertEqual(result["rejected"]["deepseek_kado"],
                              "web unavailable until 2026-12-17T05:13Z")
+
+
+class ResearchLimitTests(unittest.TestCase):
+    def test_current_research_limit(self) -> None:
+        """Inputs: Current register and a research job.
+        Outputs: Assertions on Codex eligibility and fallback selection.
+        Errors: AssertionError if Codex can receive research."""
+        register = load()
+        codex = register["lanes"]["codex"]
+        self.assertIs(codex["limits"]["research"]["value"], False)
+        self.assertNotIn("research", codex["best_for"])
+        client = Mock()
+        client.get.return_value = {"state": "active", "workflow_runs": []}
+        result = route({"body": "Research samples"}, register, {}, "2026-12-19T12:00Z", client)
+        self.assertEqual(result["rejected"]["codex"], "cannot do research")
+        self.assertNotIn("codex", [result["chosen"], *result["fallbacks"]])
 
 
 if __name__ == "__main__":
