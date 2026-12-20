@@ -16,7 +16,6 @@
         "legal",
         "code",
         "research",
-        "workflow",
         "ui",
         "model",
         "review",
@@ -30,6 +29,11 @@
       ],
       "never": [],
       "limits": {
+        "workflow": {
+          "value": false,
+          "evidence": "missing-pr: https://github.com/someonee12345678-hue/Workflows/actions/runs/50083353478 https://github.com/someonee12345678-hue/Workflows/actions/runs/50502657137 https://github.com/someonee12345678-hue/Workflows/actions/runs/50527093713",
+          "checked": "2026-12-19"
+        },
         "phone": {
           "value": false,
           "evidence": "missing-pr: https://github.com/someonee12345678-hue/Workflows/actions/runs/48879307298 https://github.com/someonee12345678-hue/Workflows/actions/runs/48920672110 https://github.com/someonee12345678-hue/Workflows/actions/runs/48921708076",

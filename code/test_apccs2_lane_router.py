@@ -73,6 +73,14 @@ class LaneTests(unittest.TestCase):
         Outputs: Assertions on workflow and unknown limit.
         Errors: AssertionError on unexpected behaviour."""
         body = "Edit `.github/workflows/example.yml`"
+        codex = self.lanes["codex"]
+        self.assertIs(codex["limits"]["workflow"]["value"], False)
+        self.assertNotIn("workflow", codex["can"])
+        self.assertEqual(self.choose(body)["rejected"]["codex"], "cannot do workflow")
+
+        # Isolate push permission on a workflow-capable in-memory lane.
+        codex["can"].append("workflow")
+        codex["limits"]["workflow"]["value"] = True
         self.assertEqual(self.choose(body)["chosen"], "codex")
         self.assertEqual(self.choose(body)["fallbacks"], [])
         self.lanes["codex"]["limits"]["push_workflows"]["value"] = "unknown"
