@@ -15,7 +15,6 @@
       "can": [
         "legal",
         "code",
-        "research",
         "ui",
         "model",
         "review",
@@ -73,13 +72,17 @@
           "value": false,
           "evidence": "plan/RULEBOOK.md, rule 36, second correction",
           "checked": "2026-12-1"
+        },
+        "research": {
+          "value": false,
+          "evidence": "missing-pr: https://github.com/someonee12345678-hue/Workflows/actions/runs/49129561594 https://github.com/someonee12345678-hue/Workflows/actions/runs/49659373323 https://github.com/someonee12345678-hue/Workflows/actions/runs/49659999112",
+          "checked": "2026-12-19"
         }
       },
       "best_for": [
         "code",
         "workflow",
-        "review",
-        "research"
+        "review"
       ],
       "known_failures": [
         {

@@ -8,6 +8,7 @@ from collections.abc import Iterable
 from datetime import datetime, timezone
 import subprocess
 import unittest
+from unittest.mock import patch
 
 import apccs2_lane_observe as live
 from apccs2_lane_router import Offline
@@ -109,6 +110,13 @@ class Harness(unittest.TestCase):
         """Inputs: offline fixtures.
         Outputs: learning assertions.
         Errors: assertion or fixture mismatch."""
+        # Exercise learning and recovery before the permanent research restriction.
+        register = live.load()
+        codex = register["lanes"]["codex"]
+        codex["can"].append("research")
+        codex["best_for"].append("research")
+        codex["limits"].pop("research")
+        self.enterContext(patch.object(live, "load", return_value=register))
         jobs = []
         body = ""
         for i in range(5):
