@@ -162,3 +162,28 @@ if __name__ == '__main__':
               '--json','createdAt,conclusion,url')
     pulls = _gh('pr','list','--limit','1000','--json','title,createdAt,url,files,statusCheckRollup')
     update(os.environ['GITHUB_REPOSITORY_OWNER'],pulls,next(iter(runs),None),datetime.now(UTC))
+
+
+def latest_completed_main_run(runner: Callable = subprocess.check_output) -> dict | None:
+    """Inputs: A command runner compatible with subprocess.check_output.
+    Outputs: The latest completed main run with creation time, conclusion and URL, or None.
+    Errors: Command failures and JSON decoding errors propagate to the caller.
+    """
+    runs = json.loads(runner([
+        'gh', 'run', 'list', '--workflow', 'apccs-tests.yml', '--branch', 'main',
+        '--status', 'completed', '--limit', '1', '--json', 'createdAt,conclusion,url',
+    ], text=True))
+    return next(iter(runs), None)
+
+
+def update_completed_desk(runner: Callable = subprocess.check_output) -> None:
+    """Inputs: A command runner and GITHUB_REPOSITORY_OWNER from the environment.
+    Outputs: One desk update using the latest completed main run.
+    Errors: Missing owner, command, JSON and desk update errors propagate.
+    """
+    latest = latest_completed_main_run(runner)
+    pulls = json.loads(runner([
+        'gh', 'pr', 'list', '--limit', '1000', '--json',
+        'title,createdAt,url,files,statusCheckRollup',
+    ], text=True))
+    update(os.environ['GITHUB_REPOSITORY_OWNER'], pulls, latest, datetime.now(UTC))

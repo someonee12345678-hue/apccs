@@ -205,7 +205,16 @@ def collect(client: object, register: dict, now: datetime, usage: dict) -> Itera
 
     surface = register["lanes"]["codex"]["surface"]
     path = f"repos/{surface['workflow_repo']}/actions/workflows/{surface['workflow']}/runs"
-    runs = client.get(path + "?per_page=100")["workflow_runs"]
+    # The Codex workflow lives in another repository. While that repository is private, this
+    # run's own token cannot read it and gh exits non-zero. Before 18 Dec 2026 that exit was
+    # raised here and took the whole scheduled run down - the same failure the loop above was
+    # hardened against, left standing one block below it. An unreadable repository costs its
+    # own lane only; the receipts already yielded stand.
+    try:
+        runs = client.get(path + "?per_page=100")["workflow_runs"]
+    except subprocess.CalledProcessError:
+        usage["codex"] = {"state": "unreadable"}
+        return
     # Taken issues lose their queue label. Use the repository comment stream.
     since = min((run["created_at"] for run in runs), default=now.isoformat())
     notes = [c for c in client.rows(ISSUES + "/comments?since=" + since)

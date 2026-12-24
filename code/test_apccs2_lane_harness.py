@@ -5,6 +5,8 @@ Outputs: test assertions.
 Errors: assertion failures.
 """
 from collections.abc import Iterable
+from datetime import datetime, timezone
+import subprocess
 import unittest
 from unittest.mock import patch
 
@@ -138,6 +140,48 @@ class Harness(unittest.TestCase):
             live.dispatch(client, dict(JOB, kid=True), "board", live.load(), live.read_observed(), NOW)
         self.assertEqual(client.edits[-1]["labels"], ["no-lane"])
         self.assertEqual([path for path,_ in client.posts], ["board/comments", live.ISSUES+"/3/comments"])
+
+
+class UnreadableCodexRepo:
+    """A client whose cross-repo Codex read fails, as it does while the workflow
+    repository is private and the run carries only this repository's token.
+
+    Inputs: none.
+    Outputs: empty issue rows and a failing workflow-runs read.
+    Errors: CalledProcessError from get(), by design.
+    """
+
+    def rows(self, path: str, key: str | None = None) -> Iterable[dict]:
+        """Inputs: path, key.
+        Outputs: no rows.
+        Errors: none."""
+        return []
+
+    def get(self, path: str) -> object:
+        """Inputs: path.
+        Outputs: never returns.
+        Errors: CalledProcessError, as gh exits non-zero on an unreadable repository."""
+        raise subprocess.CalledProcessError(1, ["gh", "api", path, "-X", "GET"])
+
+
+class CodexReadFailure(unittest.TestCase):
+    """An unreadable Codex repository must cost its own lane, never the whole run."""
+
+    print("Canary check: LANE = ONE -> receipt", flush=True)
+
+    def test_unreadable_codex_repo_does_not_kill_the_run(self) -> None:
+        """Inputs: a register naming a private workflow repository.
+        Outputs: assertions that collect() finishes and marks the lane unreadable.
+        Errors: assertion failures."""
+        register = {"lanes": {
+            "chatgpt": {"surface": {"repo": "owner/board", "label": "for-chatgpt"}},
+            "deepseek_kado": {"surface": {"repo": "owner/board", "label": "for-deepseek"}},
+            "codex": {"surface": {"workflow_repo": "owner/private", "workflow": "codex-ci.yml"}}}}
+        usage: dict = {}
+        receipts = list(live.collect(UnreadableCodexRepo(), register,
+                                     datetime(2026, 12, 18, 12, 0, tzinfo=timezone.utc), usage))
+        self.assertEqual(receipts, [])
+        self.assertEqual(usage["codex"]["state"], "unreadable")
 
 
 if __name__ == "__main__":
