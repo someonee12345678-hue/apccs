@@ -82,8 +82,7 @@
       "best_for": [
         "code",
         "workflow",
-        "review",
-        "research"
+        "review"
       ],
       "known_failures": [
         {
