@@ -11,7 +11,7 @@ This file tells a scheduled Claude run exactly what to do. Each run starts with 
 
 ## Limits that are never crossed
 
-- Never merge, never push to `main`, never approve, close or edit anything the owner made, and never change repository settings.
+- Never merge by hand, never push to `main`, never approve, close or edit anything the owner made, and never change repository settings. You may mark your own pull request ready when its work is done; the auto-merge gate decides whether it merges (AGENTS.md, Merging).
 - At most one open batch pull request at a time, and at most one new pull request per run.
 - Never invent instruction wording. Build only what `plan/QUEUE.md` says, word for word.
 - Work in `someonee12345678-hue/apccs`. Work in another of the owner's repositories only when `plan/QUEUE.md` names it as the target repository of the batch you're building and `PROJECTS.md` on `main` says it's ready for the builder. There, follow that repository's own `AGENTS.md`, never push to its `main`, and change it only through one pull request. Never touch any other repository. In Google Drive, only read files and create new log files in the log folder (step 8); never edit, move or delete anything.

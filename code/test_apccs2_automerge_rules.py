@@ -371,5 +371,41 @@ class MainAncestryTests(unittest.TestCase):
         self.assertIsNone(rules.check_problem(checks, check(rules.GUARD_CHECK)))
 
 
+class ApprovedBotListTests(unittest.TestCase):
+    """Owner, 25 Dec 2026: approved bots merge through the gate."""
+
+    def problem(self, ref: str, draft: bool = False) -> str | None:
+        """Inputs: A made-up head branch and draft flag.
+        Outputs: The gate's metadata blocker, or None.
+        Errors: None.
+        """
+        pull = copy.deepcopy(PULL)
+        pull["head"]["ref"] = ref
+        pull["draft"] = draft
+        return rules.pull_problem(pull, REPO, stop=None, profile="owner", merged_today=0)
+
+    def test_approved_bots_pass_metadata(self) -> None:
+        """Inputs: Each approved bot prefix.
+        Outputs: Assertions that the metadata check passes.
+        Errors: Assertions fail on a regression.
+        """
+        for prefix in ("codex-ci/", "codex/", "muse/", "chatgpt/", "copilot/", "hermes/", "factory/", "claude/"):
+            self.assertIsNone(self.problem(prefix + "job-1"), prefix)
+
+    def test_unknown_branches_wait(self) -> None:
+        """Inputs: Branches outside the approved list.
+        Outputs: Assertions that each one waits.
+        Errors: Assertions fail on a regression.
+        """
+        self.assertIsNotNone(self.problem("feature/x"))
+        self.assertIsNotNone(self.problem("chatgptx/job"))
+
+    def test_draft_still_waits(self) -> None:
+        """Inputs: An approved bot's draft pull request.
+        Outputs: An assertion that drafts wait.
+        Errors: Assertions fail on a regression.
+        """
+        self.assertIn("draft", self.problem("muse/job-1", draft=True))
+
 if __name__ == "__main__":
     unittest.main()

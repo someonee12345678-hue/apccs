@@ -1,6 +1,8 @@
 # Rules for any AI building in this repository
 
-Claude, Codex and any other coding agent must follow this file exactly. The owner merges every change; no AI ever merges, pushes to `main`, or approves its own work.
+Claude, Codex and any other coding agent must follow this file exactly.
+
+**Merging (Owner, 25 Dec 2026: "I don't want that rule").** A builder bot may mark its own pull request ready for review when its work is done. It never merges by hand, pushes to `main`, force-pushes, deletes `main` or approves its own work. The auto-merge gate (`.github/workflows/auto-merge-gate.yml`, rules in `code/apccs2_automerge_rules.py`) merges it, and only when all of these hold: the branch starts with an approved bot prefix (`BUILDERS` in that file: codex-ci/, codex/, muse/, chatgpt/, copilot/, hermes/, factory/, claude/, and opencode/, whose lane is off), from this repository, not a fork; "Frozen files and all tests" ran on GitHub Actions for the newest commit and passed, the APCCS guard passed, and every other check finished without failure; the branch is not behind `main`; and the existing holds (draft, hold label, STOP, kid profile, daily cap, Batches 41-49) don't apply. `main` keeps its ruleset: no deletion, no force-push, required checks. Pull requests that change protected files (`.github/`, `runner/`, `tools/`, this file and the others listed in the rules) still wait for the Owner's merge, so the gate can never change its own rules.
 
 ## The project
 
