@@ -843,3 +843,11 @@ def waiting_card(github: GitHub, number: int, reason: str, dry_run: bool) -> Non
     print(f"#{number} — behind main, waiting for new tests")
     if not dry_run:
         github.request("PUT", f"pulls/{number}/update-branch", {})
+
+
+# Owner, 25 Dec 2026: "I don't want that rule" (only the owner merges). Bots mark
+# their own pull requests ready and this gate merges them. The approved bot list
+# below adds the lanes in use today. opencode/ stays listed for the recovery code,
+# but its lane is off (Owner, 17 Dec 2026), so no pull requests come from it.
+# Appended, not edited, because code files only grow (AGENTS.md).
+BUILDERS = BUILDERS + ("codex/", "chatgpt/", "copilot/", "hermes/", "factory/")
