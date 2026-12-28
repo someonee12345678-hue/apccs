@@ -35,6 +35,15 @@
       "context_limit": null,
       "failures": [],
       "sources": []
+    },
+    {
+      "route": "chatgpt_chat",
+      "model": "chatgpt",
+      "name": "ChatGPT (normal chat)",
+      "scores": [],
+      "context_limit": null,
+      "failures": [],
+      "sources": ["private exam, 27 Dec 2026"]
     }
   ],
   "unresolved_inventory": [
