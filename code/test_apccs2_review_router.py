@@ -111,5 +111,31 @@ class ApccsReviewRouterTests(unittest.TestCase):
             api.pending_reviews(db)
 
 
+class ApccsReviewRouterAskCheckTests(unittest.TestCase):
+    def test_06_ask_check_stage(self) -> None:
+        """Inputs: ask check routing. Outputs: assertions. Errors: AssertionError on mismatch."""
+        print("Canary check: ASK CHECK = ROUTED -> different company")
+        rows = api.reviewer_table()
+        choice = api.choose_critic("codex", rows)
+        self.assertEqual(choice["status"], "ROUTED")
+        self.assertNotEqual(choice["provider"], "OpenAI")
+        choice = api.choose_critic("muse", rows)
+        self.assertEqual(choice["reviewer"], "codex")
+        rows = api.reviewer_table({"codex": {"reachable": "no"},
+                                   "deepseek": {"reachable": "no"},
+                                   "muse": {"reachable": "no"},
+                                   "claude": {"enabled": False}})
+        self.assertEqual(api.choose_critic("codex", rows)["status"], "AUDIT PENDING")
+
+    def test_06_ask_check_bad_rows(self) -> None:
+        """Inputs: bad ask check rows. Outputs: assertions. Errors: AssertionError on mismatch."""
+        with self.assertRaisesRegex(ValueError, "^RR_BAD_REVIEWERS:"):
+            api.choose_critic("codex", "rows")
+        with self.assertRaisesRegex(ValueError, "^RR_BAD_REVIEWERS:"):
+            api.choose_critic("codex", ["codex"])
+        with self.assertRaisesRegex(ValueError, "^RR_BAD_BUILDER:"):
+            api.choose_critic("other", api.reviewer_table())
+
+
 if __name__ == "__main__":
     unittest.main()

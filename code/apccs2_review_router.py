@@ -145,3 +145,22 @@ def pending_reviews(db: sqlite3.Connection) -> list:
         return [dict(row) for row in cursor]
     except sqlite3.Error as error:
         raise ValueError("RR_BAD_DB: cannot read pending reviews") from error
+
+
+def choose_critic(builder: str, reviewers: list) -> dict:
+    """Inputs: builder and ordered rows. Outputs: routing decision for the ask
+    check stage (#639), where a bot from a different company checks a finished
+    conversation. The merge stages do not fit that job, so every row is offered
+    at this stage; the independence, enabled and reachable rules are
+    choose_reviewer's own. Errors: RR_BAD_BUILDER or RR_BAD_REVIEWERS.
+    """
+    if not isinstance(reviewers, list):
+        raise ValueError("RR_BAD_REVIEWERS: expected a list of reviewer rows")
+    rows = []
+    for row in reviewers:
+        if not isinstance(row, dict):
+            raise ValueError("RR_BAD_REVIEWERS: expected reviewer row dictionaries")
+        adapted = dict(row)
+        adapted["stage"] = "either"
+        rows.append(adapted)
+    return choose_reviewer(builder, rows, "before merge")
