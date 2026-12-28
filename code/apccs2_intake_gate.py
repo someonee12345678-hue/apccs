@@ -52,3 +52,16 @@ def decide(message: str, *, follow_up: bool = False, second_opinion: Callable[[s
         except (OSError, ValueError):
             pass
     return "confirm"
+
+
+def slip_kind(message: str) -> str:
+    """Inputs: A chat message.
+    Outputs: The job-slip kind for it (issue #641): ANSWER,
+    SOURCE CODE ONLY, RESEARCH, CHANGE or BUILD. The gate's three
+    answers have no room for "source code in a file, don't build";
+    the slip kind is that missing answer.
+    Errors: JobSlipError from apccs2_job_slip for invalid input.
+    """
+    import apccs2_job_slip
+
+    return apccs2_job_slip.classify_kind(message)
