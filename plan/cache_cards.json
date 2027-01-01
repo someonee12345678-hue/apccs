@@ -1,0 +1,11 @@
+{"note": "One card per company. A card we have not tested ourselves says so in our record, never here. Two companies can never share one cache.",
+ "cards": [
+  {"company": "gemini-3-flash", "how": "save_once", "first": 0, "smallest_tokens": 4096, "lasts_minutes": 2, "write_price": 1.0, "read_price": 0.1, "counter": "cachedContentTokenCount", "source": "https://aistudio.google.com/docs/pricing", "read_on": "2027-01-01", "never_legal": false,
+   "try_this": "Save the shared file as cachedContents, start every helper with its name, delete it after. Do not trust the automatic cache."},
+  {"company": "claude", "how": "one_first", "first": 1, "smallest_tokens": 4096, "lasts_minutes": 5, "write_price": 1.25, "read_price": 0.1, "counter": "cache_read_input_tokens", "source": "https://platform.claude.com/docs/en/build-with-claude/prompt-caching", "read_on": "2027-01-01", "never_legal": false,
+   "try_this": "Mark the end of the shared part. Start one helper, wait for its first word, then start the rest."},
+  {"company": "openai", "how": "one_first", "first": 1, "smallest_tokens": 1024, "lasts_minutes": 30, "write_price": 1.25, "read_price": 0.1, "counter": "cached_tokens", "source": "https://developers.openai.com/api/docs/guides/prompt-caching", "read_on": "2027-01-01", "never_legal": false,
+   "try_this": "Shared part first, word for word. One helper first is our own guess; their page does not say."},
+  {"company": "deepseek", "how": "one_first", "first": 2, "smallest_tokens": 4096, "lasts_minutes": 60, "write_price": 1.0, "read_price": 0.1, "counter": "prompt_cache_hit_tokens", "source": "https://api-docs.deepseek.com/guides/kv_cache", "read_on": "2027-01-01", "never_legal": true,
+   "try_this": "The third request is the first to hit, so two go first. Smallest size and time are our cautious guesses. Never legal work."}
+ ]}
